@@ -48,42 +48,42 @@ public:
                           float rotaryStartAngle,
                           float rotaryEndAngle,
                           juce::Slider& slider) override {
-        const float size = static_cast<float>(juce::jmin(width, height)) - 6.0f;
+        const float size = static_cast<float>(juce::jmin(width, height)) - 4.0f;
         const float radius = size * 0.5f;
         const float cx = static_cast<float>(x) + static_cast<float>(width) * 0.5f;
         const float cy = static_cast<float>(y) + static_cast<float>(height) * 0.5f;
         const float angle = rotaryStartAngle + sliderPosProportional * (rotaryEndAngle - rotaryStartAngle);
 
         // Outer track arc (charcoal dark)
-        const float arcRadius = radius - 2.0f;
+        const float arcRadius = radius - 1.5f;
         juce::Path bgArc;
         bgArc.addCentredArc(cx, cy, arcRadius, arcRadius, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
         g.setColour(Palette::charcoalDark);
-        g.strokePath(bgArc, juce::PathStrokeType(3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath(bgArc, juce::PathStrokeType(2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
         // Active value arc (flat mint green)
         if (sliderPosProportional > 0.001f) {
             juce::Path valArc;
             valArc.addCentredArc(cx, cy, arcRadius, arcRadius, 0.0f, rotaryStartAngle, angle, true);
             g.setColour(slider.isEnabled() ? Palette::accentMint : Palette::accentMintDim);
-            g.strokePath(valArc, juce::PathStrokeType(3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath(valArc, juce::PathStrokeType(2.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
         // Flat charcoal knob body
-        const float knobR = radius - 8.5f;
+        const float knobR = std::max(6.0f, radius - 6.0f);
         g.setColour(Palette::charcoal);
         g.fillEllipse(cx - knobR, cy - knobR, knobR * 2.0f, knobR * 2.0f);
         g.setColour(Palette::charcoalBorder);
-        g.drawEllipse(cx - knobR, cy - knobR, knobR * 2.0f, knobR * 2.0f, 1.5f);
+        g.drawEllipse(cx - knobR, cy - knobR, knobR * 2.0f, knobR * 2.0f, 1.2f);
 
         // Flat mint pointer line
         const float pInner = knobR * 0.25f;
-        const float pOuter = knobR - 3.5f;
+        const float pOuter = knobR - 2.5f;
         const float sinA = std::sin(angle);
         const float cosA = -std::cos(angle);
         g.setColour(Palette::accentMint);
         g.drawLine(cx + sinA * pInner, cy + cosA * pInner,
-                   cx + sinA * pOuter, cy + cosA * pOuter, 2.8f);
+                   cx + sinA * pOuter, cy + cosA * pOuter, 2.2f);
     }
 
     void drawLinearSlider(juce::Graphics& g,
@@ -155,9 +155,9 @@ public:
                         bool, bool) override {
         const bool toggled = button.getToggleState();
         g.setColour(toggled ? Palette::lcdInk : Palette::textLight);
-        g.setFont(juce::Font(juce::FontOptions(12.5f, juce::Font::bold)));
+        g.setFont(juce::Font(juce::FontOptions(13.0f, juce::Font::bold)));
         g.drawFittedText(button.getButtonText(),
-                         button.getLocalBounds().reduced(4, 2),
+                         button.getLocalBounds().reduced(3, 1),
                          juce::Justification::centred, 1);
     }
 };

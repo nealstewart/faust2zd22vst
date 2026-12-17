@@ -17,7 +17,7 @@ RadioRowControl::RadioRowControl(juce::AudioProcessorValueTreeState& state,
     rawParam = apvts.getRawParameterValue(paramId);
 
     nameLabel.setText(meta.label, juce::dontSendNotification);
-    nameLabel.setFont(juce::Font(juce::FontOptions(12.5f, juce::Font::bold)));
+    nameLabel.setFont(juce::Font(juce::FontOptions(13.0f, juce::Font::bold)));
     nameLabel.setColour(juce::Label::textColourId, Palette::textLight);
     nameLabel.setJustificationType(juce::Justification::centredLeft);
     if (!meta.tooltip.empty()) {
@@ -69,14 +69,14 @@ void RadioRowControl::paint(juce::Graphics& g) {
 }
 
 void RadioRowControl::resized() {
-    auto area = getLocalBounds().reduced(8, 6);
-    nameLabel.setBounds(area.removeFromLeft(74));
-    area.removeFromLeft(6);
+    auto area = getLocalBounds().reduced(6, 3);
+    nameLabel.setBounds(area.removeFromLeft(58));
+    area.removeFromLeft(4);
 
     const int n = static_cast<int>(buttons.size());
     if (n <= 0) return;
-    const int gap = 4;
-    const int btnW = std::max(28, (area.getWidth() - gap * (n - 1)) / n);
+    const int gap = 3;
+    const int btnW = std::max(24, (area.getWidth() - gap * (n - 1)) / n);
     for (int i = 0; i < n; ++i) {
         auto slot = area.removeFromLeft(i == n - 1 ? area.getWidth() : btnW);
         buttons[static_cast<size_t>(i)]->setBounds(slot);
@@ -109,7 +109,7 @@ KnobTileControl::KnobTileControl(juce::AudioProcessorValueTreeState& apvts,
     slider.onValueChange = [this]() { updateValuePill(); };
     addAndMakeVisible(slider);
 
-    valuePill.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
+    valuePill.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
     valuePill.setColour(juce::Label::textColourId, Palette::accentMint);
     valuePill.setJustificationType(juce::Justification::centred);
     addAndMakeVisible(valuePill);
@@ -140,11 +140,11 @@ void KnobTileControl::paint(juce::Graphics& g) {
 }
 
 void KnobTileControl::resized() {
-    auto area = getLocalBounds().reduced(8, 6);
-    nameLabel.setBounds(area.removeFromTop(18));
-    auto pillArea = area.removeFromBottom(22);
-    valuePill.setBounds(pillArea.reduced(14, 0));
-    slider.setBounds(area.reduced(2, 1));
+    auto area = getLocalBounds().reduced(4, 3);
+    nameLabel.setBounds(area.removeFromTop(15));
+    auto pillArea = area.removeFromBottom(18);
+    valuePill.setBounds(pillArea.reduced(3, 0));
+    slider.setBounds(area.reduced(1, 0));
 }
 
 // ============================================================================
@@ -153,12 +153,12 @@ void KnobTileControl::resized() {
 
 GainStagingStrip::GainStagingStrip(MultiFxAudioProcessor& proc) : processor(proc) {
     inLabel.setText("IN", juce::dontSendNotification);
-    inLabel.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
+    inLabel.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
     inLabel.setColour(juce::Label::textColourId, Palette::textLight);
     inLabel.setJustificationType(juce::Justification::centredLeft);
 
     outLabel.setText("OUT", juce::dontSendNotification);
-    outLabel.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
+    outLabel.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
     outLabel.setColour(juce::Label::textColourId, Palette::textLight);
     outLabel.setJustificationType(juce::Justification::centredLeft);
 
@@ -172,11 +172,11 @@ GainStagingStrip::GainStagingStrip(MultiFxAudioProcessor& proc) : processor(proc
     outSlider.setDoubleClickReturnValue(true, 12.0);
     outSlider.setTooltip("Post-DSP Output Gain (-24 to +24 dB). Trim down if the OUT LVL meter shows CLIP! (> 0 dBFS).");
 
-    inValLabel.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
+    inValLabel.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
     inValLabel.setColour(juce::Label::textColourId, Palette::accentMint);
     inValLabel.setJustificationType(juce::Justification::centred);
 
-    outValLabel.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
+    outValLabel.setFont(juce::Font(juce::FontOptions(12.0f, juce::Font::bold)));
     outValLabel.setColour(juce::Label::textColourId, Palette::accentMint);
     outValLabel.setJustificationType(juce::Justification::centred);
 
@@ -267,7 +267,7 @@ void GainStagingStrip::paint(juce::Graphics& g) {
     // --- Post-IN DSP Headroom Meter (-48..0 dBFS, sweet spot -24..-12 dBFS centered on -18) ---
     {
         auto m = inMeterBounds.toFloat();
-        auto labelRect = m.removeFromLeft(40.0f);
+        auto labelRect = m.removeFromLeft(46.0f);
         auto bar = m.reduced(0.0f, 6.0f);
 
         juce::String cue = "DSP IN";
@@ -276,7 +276,7 @@ void GainStagingStrip::paint(juce::Graphics& g) {
         else if (smoothedInDb > -12.0f) { cue = "DRIVE"; cueCol = Palette::meterAmber; }
         else if (smoothedInDb >= -24.0f) { cue = "SWEET"; cueCol = Palette::accentMint; }
         g.setColour(cueCol);
-        g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
+        g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
         g.drawText(cue, labelRect.toNearestInt(), juce::Justification::centredLeft);
 
         g.setColour(Palette::charcoalDark);
@@ -304,13 +304,13 @@ void GainStagingStrip::paint(juce::Graphics& g) {
     // --- Post-OUT Level / Clip Meter (-48..+6 dBFS, 0 dBFS clip tick) ---
     {
         auto m = outMeterBounds.toFloat();
-        auto labelRect = m.removeFromRight(40.0f);
+        auto labelRect = m.removeFromRight(44.0f);
         auto bar = m.reduced(0.0f, 6.0f);
 
         juce::String cue = (clipOutHoldTicks > 0) ? "CLIP!" : "OUT";
         juce::Colour cueCol = (clipOutHoldTicks > 0) ? Palette::meterCoral : Palette::textMuted;
         g.setColour(cueCol);
-        g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
+        g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
         g.drawText(cue, labelRect.toNearestInt(), juce::Justification::centredRight);
 
         g.setColour(Palette::charcoalDark);
@@ -332,13 +332,13 @@ void GainStagingStrip::paint(juce::Graphics& g) {
 }
 
 void GainStagingStrip::resized() {
-    auto area = getLocalBounds().reduced(8, 5);
+    auto area = getLocalBounds().reduced(8, 4);
 
     // Row 1: Meters + center LINK / PEDAL buttons
     auto topRow = area.removeFromTop(22);
-    const int centerW = 104;
+    const int centerW = 112;
     auto center = topRow.withSizeKeepingCentre(centerW, 20);
-    linkBtn.setBounds(center.removeFromLeft(46));
+    linkBtn.setBounds(center.removeFromLeft(50));
     center.removeFromLeft(4);
     pedalBtn.setBounds(center);
 
@@ -349,7 +349,7 @@ void GainStagingStrip::resized() {
                                           std::max(10, topRow.getRight() - center.getRight() - 8),
                                           topRow.getHeight());
 
-    area.removeFromTop(4);
+    area.removeFromTop(3);
 
     // Row 2: Horizontal IN slider + value pill | Horizontal OUT slider + value pill
     const int halfW = (area.getWidth() - 10) / 2;
@@ -358,12 +358,12 @@ void GainStagingStrip::resized() {
     auto rightHalf = area;
 
     inLabel.setBounds(leftHalf.removeFromLeft(20));
-    inValLabel.setBounds(leftHalf.removeFromRight(42).reduced(0, 2));
+    inValLabel.setBounds(leftHalf.removeFromRight(44).reduced(0, 1));
     leftHalf.removeFromRight(4);
     inSlider.setBounds(leftHalf);
 
-    outLabel.setBounds(rightHalf.removeFromLeft(28));
-    outValLabel.setBounds(rightHalf.removeFromRight(42).reduced(0, 2));
+    outLabel.setBounds(rightHalf.removeFromLeft(30));
+    outValLabel.setBounds(rightHalf.removeFromRight(44).reduced(0, 1));
     rightHalf.removeFromRight(4);
     outSlider.setBounds(rightHalf);
 }
@@ -868,7 +868,9 @@ void MultiFxAudioProcessorEditor::rebuildControlsForEffect(int effectIdx) {
     for (size_t i = 0; i < eff.params.size() && i < static_cast<size_t>(maxSlots); ++i) {
         const auto& pm = eff.params[i];
         const juce::String pid = MultiFxAudioProcessor::paramSlotId(static_cast<int>(i));
-        if (pm.isDiscrete()) {
+        // Parameters with 2..9 discrete values render as horizontal radio rows;
+        // large discrete tables (e.g. 49-semitone pitch selectors) render as stepped knobs.
+        if (pm.isDiscrete() && pm.values.size() <= 9) {
             auto row = std::make_unique<RadioRowControl>(processor.getAPVTS(), pid, pm);
             controlsContent.addAndMakeVisible(*row);
             radioRows.push_back(std::move(row));
@@ -882,16 +884,11 @@ void MultiFxAudioProcessorEditor::rebuildControlsForEffect(int effectIdx) {
     latchBtn.setVisible(eff.zd2Footswitch);
     unlatchBtn.setVisible(eff.zd2Footswitch);
 
-    // Compute clean dynamic height so all controls fit without unnecessary scrolling
-    const int radioH = static_cast<int>(radioRows.size()) * 44;
-    const int knobRows = (static_cast<int>(knobTiles.size()) + 1) / 2;
-    const int knobsH = knobRows * 108;
-    const int contentH = radioH + knobsH + (radioRows.empty() || knobTiles.empty() ? 0 : 8) + 8;
-    const int fswH = eff.zd2Footswitch ? 82 : 48;
-    const int headerAndLcdH = 252;
-    const int desiredH = std::clamp(headerAndLcdH + contentH + fswH + 24, 600, 860);
-
-    setSize(468, desiredH);
+    // Fixed compact footprint sized to fit the worst-case effect (3 radios + 6-10 knobs + footswitch)
+    // with zero scrolling and zero window jumping when stepping through effects.
+    if (getWidth() != 580 || getHeight() != 572) {
+        setSize(580, 572);
+    }
     updateHeaderStates();
     browserOverlay.refreshSelection();
     resized();
@@ -950,27 +947,27 @@ void MultiFxAudioProcessorEditor::paint(juce::Graphics& g) {
     g.setColour(Palette::enclosureBorder);
     g.drawRoundedRectangle(full.reduced(4.0f), 10.0f, 2.0f);
 
-    // Mint-green LCD screen
-    auto lcd = juce::Rectangle<float>(16.0f, 52.0f, static_cast<float>(getWidth() - 32), 124.0f);
+    // Mint-green LCD screen (92px height across 552px width)
+    auto lcd = juce::Rectangle<float>(14.0f, 44.0f, static_cast<float>(getWidth() - 28), 92.0f);
     g.setColour(Palette::lcdMintBg);
-    g.fillRoundedRectangle(lcd, 7.0f);
+    g.fillRoundedRectangle(lcd, 6.0f);
     g.setColour(Palette::lcdMintBorder);
-    g.drawRoundedRectangle(lcd, 7.0f, 2.5f);
+    g.drawRoundedRectangle(lcd, 6.0f, 2.0f);
 
     const auto& eff = processor.getActiveEffect();
 
     // Badge icon box (top-left of LCD)
-    auto inner = lcd.reduced(10.0f, 8.0f);
-    auto topRow = inner.removeFromTop(34.0f);
-    auto badgeBox = topRow.removeFromLeft(36.0f).withHeight(30.0f);
+    auto inner = lcd.reduced(9.0f, 6.0f);
+    auto topRow = inner.removeFromTop(27.0f);
+    auto badgeBox = topRow.removeFromLeft(34.0f).withHeight(25.0f);
     g.setColour(Palette::lcdInk);
-    g.fillRoundedRectangle(badgeBox, 5.0f);
+    g.fillRoundedRectangle(badgeBox, 4.0f);
     g.setColour(Palette::lcdMintBg);
-    g.setFont(juce::Font(juce::FontOptions(15.0f, juce::Font::bold)));
+    g.setFont(juce::Font(juce::FontOptions(14.5f, juce::Font::bold)));
     g.drawText(eff.zd2Badge.empty() ? "FX" : eff.zd2Badge,
                badgeBox.toNearestInt(), juce::Justification::centred);
 
-    topRow.removeFromLeft(10.0f);
+    topRow.removeFromLeft(9.0f);
 
     // Right-aligned category, zd2_filename & zd2_dspload info
     juce::String infoText;
@@ -985,9 +982,9 @@ void MultiFxAudioProcessorEditor::paint(juce::Graphics& g) {
         if (infoText.isNotEmpty()) infoText += " | ";
         infoText += juce::String(eff.zd2DspLoad) + "%";
     }
-    auto infoArea = topRow.removeFromRight(195.0f);
+    auto infoArea = topRow.removeFromRight(230.0f);
     g.setColour(Palette::lcdInkSubtle);
-    g.setFont(juce::Font(juce::FontOptions(10.8f, juce::Font::bold)));
+    g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
     g.drawFittedText(infoText, infoArea.toNearestInt(), juce::Justification::centredRight, 1);
 
     // Main zd2_display title
@@ -999,7 +996,7 @@ void MultiFxAudioProcessorEditor::paint(juce::Graphics& g) {
     // Subtle LCD divider line
     g.setColour(Palette::lcdInkSubtle.withAlpha(0.35f));
     g.drawHorizontalLine(static_cast<int>(inner.getY() + 1.0f), inner.getX(), inner.getRight());
-    inner.removeFromTop(5.0f);
+    inner.removeFromTop(4.0f);
 
     // Full description text inside LCD
     juce::String descText = eff.description;
@@ -1010,22 +1007,22 @@ void MultiFxAudioProcessorEditor::paint(juce::Graphics& g) {
         descText += "  [" + juce::String(eff.author) + " v" + juce::String(eff.version) + "]";
     }
     g.setColour(Palette::lcdInk);
-    g.setFont(juce::Font(juce::FontOptions(11.5f)));
-    g.drawFittedText(descText, inner.toNearestInt(), juce::Justification::topLeft, 5, 0.92f);
+    g.setFont(juce::Font(juce::FontOptions(12.2f)));
+    g.drawFittedText(descText, inner.toNearestInt(), juce::Justification::topLeft, 4, 0.90f);
 }
 
 void MultiFxAudioProcessorEditor::resized() {
-    auto area = getLocalBounds().reduced(16, 12);
+    auto area = getLocalBounds().reduced(14, 10);
 
     // Top navigation & oversampling bar
-    auto topBar = area.removeFromTop(30);
+    auto topBar = area.removeFromTop(28);
     prevBtn.setBounds(topBar.removeFromLeft(30));
     topBar.removeFromLeft(4);
-    effectMenuBtn.setBounds(topBar.removeFromLeft(64));
+    effectMenuBtn.setBounds(topBar.removeFromLeft(66));
     topBar.removeFromLeft(4);
     nextBtn.setBounds(topBar.removeFromLeft(30));
     topBar.removeFromLeft(6);
-    searchBtn.setBounds(topBar.removeFromLeft(50));
+    searchBtn.setBounds(topBar.removeFromLeft(52));
 
     auto osArea = topBar.removeFromRight(136);
     const int osW = 42;
@@ -1035,12 +1032,12 @@ void MultiFxAudioProcessorEditor::resized() {
     osArea.removeFromLeft(4);
     osBtn4x.setBounds(osArea.removeFromLeft(osW));
 
-    // Reserve space for LCD (painted directly at y=52..176)
-    area.removeFromTop(140);
+    // Reserve space for LCD (painted directly at y=44..136)
+    area.removeFromTop(104);
 
     // Compact Gain Staging Strip directly below LCD
-    gainStrip.setBounds(area.removeFromTop(58));
-    area.removeFromTop(8);
+    gainStrip.setBounds(area.removeFromTop(54));
+    area.removeFromTop(6);
 
     // Browser overlay covers everything below the gain strip when open
     browserOverlay.setBounds(area);
@@ -1048,49 +1045,50 @@ void MultiFxAudioProcessorEditor::resized() {
     // Bottom footswitch section
     const auto& eff = processor.getActiveEffect();
     if (eff.zd2Footswitch) {
-        auto fswArea = area.removeFromBottom(76);
-        auto toggleRow = fswArea.removeFromTop(26);
-        const int halfW = (toggleRow.getWidth() - 8) / 2;
+        auto fswArea = area.removeFromBottom(62);
+        auto toggleRow = fswArea.removeFromTop(24);
+        const int halfW = (toggleRow.getWidth() - 6) / 2;
         latchBtn.setBounds(toggleRow.removeFromLeft(halfW));
-        toggleRow.removeFromLeft(8);
+        toggleRow.removeFromLeft(6);
         unlatchBtn.setBounds(toggleRow);
-        fswArea.removeFromTop(6);
+        fswArea.removeFromTop(4);
         footswitchBar.setBounds(fswArea);
     } else {
-        auto fswArea = area.removeFromBottom(44);
+        auto fswArea = area.removeFromBottom(36);
         footswitchBar.setBounds(fswArea);
     }
 
-    area.removeFromBottom(10);
+    area.removeFromBottom(8);
 
-    // Dynamic controls viewport & layout
+    // Dynamic controls viewport & compact 5-column knob grid (fits up to 10 knobs in 2 rows)
     controlsViewport.setBounds(area);
     const int availW = area.getWidth() - (controlsViewport.isVerticalScrollBarShown() ? 10 : 0);
     int y = 0;
 
     for (auto& r : radioRows) {
-        r->setBounds(0, y, availW, 38);
-        y += 44;
+        r->setBounds(0, y, availW, 30);
+        y += 34;
     }
 
     if (!radioRows.empty() && !knobTiles.empty()) {
         y += 4;
     }
 
-    const int colGap = 8;
-    const int colW = (availW - colGap) / 2;
-    const int tileH = 100;
-    const int rowGap = 8;
+    const int cols = 5;
+    const int colGap = 6;
+    const int colW = (availW - colGap * (cols - 1)) / cols;
+    const int tileH = 82;
+    const int rowGap = 6;
 
     for (size_t i = 0; i < knobTiles.size(); ++i) {
-        const int col = static_cast<int>(i % 2);
-        const int row = static_cast<int>(i / 2);
+        const int col = static_cast<int>(i % cols);
+        const int row = static_cast<int>(i / cols);
         const int tx = col * (colW + colGap);
         const int ty = y + row * (tileH + rowGap);
         knobTiles[i]->setBounds(tx, ty, colW, tileH);
     }
 
-    const int knobRows = (static_cast<int>(knobTiles.size()) + 1) / 2;
+    const int knobRows = (static_cast<int>(knobTiles.size()) + cols - 1) / cols;
     const int totalH = y + knobRows * (tileH + rowGap);
     controlsContent.setSize(availW, std::max(totalH, area.getHeight()));
 }
