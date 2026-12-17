@@ -86,6 +86,51 @@ public:
                    cx + sinA * pOuter, cy + cosA * pOuter, 2.8f);
     }
 
+    void drawLinearSlider(juce::Graphics& g,
+                          int x, int y, int width, int height,
+                          float sliderPos,
+                          float /*minSliderPos*/,
+                          float /*maxSliderPos*/,
+                          juce::Slider::SliderStyle style,
+                          juce::Slider& slider) override {
+        if (style != juce::Slider::LinearHorizontal) {
+            LookAndFeel_V4::drawLinearSlider(g, x, y, width, height, sliderPos, 0.0f, 0.0f, style, slider);
+            return;
+        }
+        const float trackH = 6.0f;
+        const float cy = static_cast<float>(y) + static_cast<float>(height) * 0.5f;
+        juce::Rectangle<float> track(static_cast<float>(x), cy - trackH * 0.5f,
+                                     static_cast<float>(width), trackH);
+
+        // Flat charcoal track
+        g.setColour(Palette::charcoalDark);
+        g.fillRoundedRectangle(track, 3.0f);
+        g.setColour(Palette::charcoalBorder);
+        g.drawRoundedRectangle(track, 3.0f, 1.0f);
+
+        // Center 0 dB tick
+        const float cx = track.getCentreX();
+        g.setColour(Palette::textMuted.withAlpha(0.5f));
+        g.drawVerticalLine(static_cast<int>(cx), track.getY() - 2.0f, track.getBottom() + 2.0f);
+
+        // Mint fill from center (0 dB) to thumb
+        const float fillLeft = std::min(cx, sliderPos);
+        const float fillRight = std::max(cx, sliderPos);
+        if (fillRight - fillLeft > 1.0f) {
+            g.setColour(Palette::accentMint);
+            g.fillRoundedRectangle(fillLeft, track.getY(), fillRight - fillLeft, trackH, 2.5f);
+        }
+
+        // Flat charcoal/mint thumb
+        const float thumbW = 10.0f;
+        const float thumbH = 16.0f;
+        juce::Rectangle<float> thumb(sliderPos - thumbW * 0.5f, cy - thumbH * 0.5f, thumbW, thumbH);
+        g.setColour(slider.isMouseOverOrDragging() ? Palette::lcdMintBg : Palette::accentMint);
+        g.fillRoundedRectangle(thumb, 3.0f);
+        g.setColour(Palette::lcdInk);
+        g.drawRoundedRectangle(thumb, 3.0f, 1.2f);
+    }
+
     void drawButtonBackground(juce::Graphics& g,
                               juce::Button& button,
                               const juce::Colour&,

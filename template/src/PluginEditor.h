@@ -61,17 +61,13 @@ public:
     void tickMeters();
 
 private:
-    class DragDbPill : public juce::Slider {
-    public:
-        DragDbPill(const juce::String& prefixText);
-        void paint(juce::Graphics& g) override;
-    private:
-        juce::String prefix;
-    };
-
     MultiFxAudioProcessor& processor;
-    DragDbPill inSlider { "IN" };
-    DragDbPill outSlider { "OUT" };
+    juce::Label inLabel;
+    juce::Label outLabel;
+    juce::Slider inSlider;
+    juce::Slider outSlider;
+    juce::Label inValLabel;
+    juce::Label outValLabel;
     juce::TextButton linkBtn { "LINK" };
     juce::TextButton pedalBtn { "PEDAL" };
 
