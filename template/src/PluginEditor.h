@@ -5,7 +5,9 @@
 #include "PedalLookAndFeel.h"
 #include "PluginProcessor.h"
 
+#include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace faust2vst3 {
@@ -65,6 +67,70 @@ private:
     bool pressed = false;
 };
 
+class EffectBrowserOverlay : public juce::Component,
+                             private juce::TextEditor::Listener {
+public:
+    EffectBrowserOverlay(MultiFxAudioProcessor& proc,
+                         std::function<void(int)> onSelectEffect,
+                         std::function<void()> onClose);
+    ~EffectBrowserOverlay() override;
+
+    void openAndFocus();
+    void refreshSelection();
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+
+private:
+    struct ListItem {
+        bool isHeader = false;
+        int effectIndex = -1;
+        juce::String headerText;
+    };
+
+    class ListCanvas : public juce::Component {
+    public:
+        ListCanvas(EffectBrowserOverlay& owner);
+        void paint(juce::Graphics& g) override;
+        void mouseMove(const juce::MouseEvent& e) override;
+        void mouseExit(const juce::MouseEvent&) override;
+        void mouseUp(const juce::MouseEvent& e) override;
+
+        int rowAtY(int y) const;
+        int rowTopY(int idx) const;
+        int rowHeight(int idx) const;
+        int totalHeight() const;
+
+        std::vector<ListItem> items;
+        int hoveredRow = -1;
+
+    private:
+        EffectBrowserOverlay& owner;
+    };
+
+    void textEditorTextChanged(juce::TextEditor&) override;
+    void textEditorReturnKeyPressed(juce::TextEditor&) override;
+    void textEditorEscapeKeyPressed(juce::TextEditor&) override;
+
+    void rebuildFilteredList();
+    void updateCategoryButtonStates();
+
+    MultiFxAudioProcessor& processor;
+    std::function<void(int)> onSelect;
+    std::function<void()> onClose;
+
+    juce::TextEditor searchBox;
+    juce::TextButton clearBtn { "X" };
+    juce::TextButton closeBtn { "CLOSE" };
+
+    std::vector<std::string> categories; // "ALL", then pedal categories in order
+    std::string selectedCategory = "ALL";
+    std::vector<std::unique_ptr<juce::TextButton>> categoryButtons;
+
+    juce::Viewport listViewport;
+    ListCanvas listCanvas;
+};
+
 class MultiFxAudioProcessorEditor : public juce::AudioProcessorEditor,
                                     private juce::Timer {
 public:
@@ -78,7 +144,7 @@ private:
     void timerCallback() override;
     void rebuildControlsForEffect(int effectIdx);
     void updateHeaderStates();
-    void showEffectPopupMenu();
+    void toggleBrowser(bool show);
 
     MultiFxAudioProcessor& processor;
     PedalLookAndFeel lookAndFeel;
@@ -88,6 +154,7 @@ private:
     juce::TextButton prevBtn { "<" };
     juce::TextButton nextBtn { ">" };
     juce::TextButton effectMenuBtn;
+    juce::TextButton searchBtn { "FIND" };
 
     juce::TextButton osBtn1x { "1x" };
     juce::TextButton osBtn2x { "2x" };
@@ -103,6 +170,9 @@ private:
     juce::TextButton latchBtn { "LATCH" };
     juce::TextButton unlatchBtn { "UNLATCH" };
     FootswitchBar footswitchBar;
+
+    // In-plugin grouped & searchable effect browser overlay
+    EffectBrowserOverlay browserOverlay;
 
     int displayedEffectIndex = -1;
     bool displayedBypass = false;

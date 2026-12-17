@@ -142,6 +142,9 @@ struct EffectDescriptor {
     std::string zd2Filename;
     std::string zd2Badge;
     std::string zd2DspLoad;
+    std::string zd2Id;
+    int categoryId = 99;
+    std::string category;
     bool zd2Footswitch = false;
     bool footswitchDefaultUnlatch = false;
     std::string description;

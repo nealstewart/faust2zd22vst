@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 namespace faust2vst3 {
 
@@ -187,10 +188,8 @@ void FootswitchBar::mouseDown(const juce::MouseEvent&) {
     const int effIdx = processor.getActiveEffectIndex();
     const auto& eff = processor.getActiveEffect();
     if (eff.zd2Footswitch && processor.isUnlatchMode(effIdx)) {
-        // Momentary UNLATCH: engage while held
         processor.setBypassed(false);
     } else {
-        // Standard LATCH: toggle on press
         processor.setBypassed(!processor.isBypassed());
     }
     repaint();
@@ -201,10 +200,355 @@ void FootswitchBar::mouseUp(const juce::MouseEvent&) {
     const int effIdx = processor.getActiveEffectIndex();
     const auto& eff = processor.getActiveEffect();
     if (eff.zd2Footswitch && processor.isUnlatchMode(effIdx)) {
-        // Momentary UNLATCH: disengage on release
         processor.setBypassed(true);
     }
     repaint();
+}
+
+// ============================================================================
+// EffectBrowserOverlay — live search + pedal category grouping
+// ============================================================================
+
+EffectBrowserOverlay::ListCanvas::ListCanvas(EffectBrowserOverlay& o) : owner(o) {
+    setRepaintsOnMouseActivity(true);
+}
+
+int EffectBrowserOverlay::ListCanvas::rowHeight(int idx) const {
+    if (idx < 0 || idx >= static_cast<int>(items.size())) return 0;
+    return items[static_cast<size_t>(idx)].isHeader ? 24 : 34;
+}
+
+int EffectBrowserOverlay::ListCanvas::rowTopY(int idx) const {
+    int y = 0;
+    for (int i = 0; i < idx && i < static_cast<int>(items.size()); ++i) {
+        y += rowHeight(i);
+    }
+    return y;
+}
+
+int EffectBrowserOverlay::ListCanvas::totalHeight() const {
+    return rowTopY(static_cast<int>(items.size()));
+}
+
+int EffectBrowserOverlay::ListCanvas::rowAtY(int y) const {
+    int cur = 0;
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        const int h = rowHeight(i);
+        if (y >= cur && y < cur + h) return i;
+        cur += h;
+    }
+    return -1;
+}
+
+void EffectBrowserOverlay::ListCanvas::mouseMove(const juce::MouseEvent& e) {
+    const int idx = rowAtY(e.y);
+    if (idx != hoveredRow) {
+        hoveredRow = idx;
+        repaint();
+    }
+}
+
+void EffectBrowserOverlay::ListCanvas::mouseExit(const juce::MouseEvent&) {
+    if (hoveredRow != -1) {
+        hoveredRow = -1;
+        repaint();
+    }
+}
+
+void EffectBrowserOverlay::ListCanvas::mouseUp(const juce::MouseEvent& e) {
+    const int idx = rowAtY(e.y);
+    if (idx >= 0 && idx < static_cast<int>(items.size())) {
+        const auto& item = items[static_cast<size_t>(idx)];
+        if (!item.isHeader && item.effectIndex >= 0 && owner.onSelect) {
+            owner.onSelect(item.effectIndex);
+        }
+    }
+}
+
+void EffectBrowserOverlay::ListCanvas::paint(juce::Graphics& g) {
+    g.fillAll(Palette::charcoalDark);
+
+    if (items.empty()) {
+        g.setColour(Palette::textMuted);
+        g.setFont(juce::Font(juce::FontOptions(13.0f)));
+        g.drawText("No matching effects", getLocalBounds().reduced(12), juce::Justification::centred);
+        return;
+    }
+
+    const auto& reg = getEffectRegistry();
+    const int activeIdx = owner.processor.getActiveEffectIndex();
+    const int w = getWidth();
+    int y = 0;
+
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        const auto& item = items[static_cast<size_t>(i)];
+        const int h = rowHeight(i);
+        juce::Rectangle<int> row(0, y, w, h);
+
+        if (item.isHeader) {
+            g.setColour(Palette::enclosureBorder);
+            g.fillRect(row);
+            g.setColour(Palette::accentMint);
+            g.setFont(juce::Font(juce::FontOptions(11.0f, juce::Font::bold)));
+            g.drawText(item.headerText, row.reduced(10, 0), juce::Justification::centredLeft);
+        } else if (item.effectIndex >= 0 && item.effectIndex < static_cast<int>(reg.size())) {
+            const auto& eff = reg[static_cast<size_t>(item.effectIndex)];
+            const bool isActive = (item.effectIndex == activeIdx);
+            const bool isHover = (i == hoveredRow);
+
+            if (isActive) {
+                g.setColour(Palette::accentMint);
+                g.fillRoundedRectangle(row.reduced(4, 2).toFloat(), 5.0f);
+            } else if (isHover) {
+                g.setColour(Palette::charcoalLight);
+                g.fillRoundedRectangle(row.reduced(4, 2).toFloat(), 5.0f);
+            } else {
+                g.setColour(Palette::charcoal);
+                g.fillRoundedRectangle(row.reduced(4, 2).toFloat(), 5.0f);
+            }
+
+            auto inner = row.reduced(10, 4);
+
+            // Badge box
+            auto badge = inner.removeFromLeft(28).reduced(0, 2);
+            g.setColour(isActive ? Palette::lcdInk : Palette::charcoalDark);
+            g.fillRoundedRectangle(badge.toFloat(), 4.0f);
+            g.setColour(isActive ? Palette::lcdMintBg : Palette::accentMint);
+            g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
+            g.drawText(eff.zd2Badge.empty() ? "FX" : eff.zd2Badge, badge, juce::Justification::centred);
+
+            inner.removeFromLeft(8);
+
+            // Right-aligned filename / category tag
+            auto rightMeta = inner.removeFromRight(92);
+            g.setColour(isActive ? Palette::lcdInkSubtle : Palette::textMuted);
+            g.setFont(juce::Font(juce::FontOptions(10.5f, juce::Font::bold)));
+            g.drawFittedText(eff.zd2Filename, rightMeta, juce::Justification::centredRight, 1);
+
+            // Display title + friendly name
+            juce::String title = eff.zd2Display.empty() ? eff.name : eff.zd2Display;
+            if (!eff.name.empty() && !title.equalsIgnoreCase(eff.name)) {
+                title += "  -  " + juce::String(eff.name);
+            }
+            g.setColour(isActive ? Palette::lcdInk : Palette::textLight);
+            g.setFont(juce::Font(juce::FontOptions(12.5f, juce::Font::bold)));
+            g.drawFittedText(title, inner, juce::Justification::centredLeft, 1);
+        }
+
+        y += h;
+    }
+}
+
+EffectBrowserOverlay::EffectBrowserOverlay(MultiFxAudioProcessor& proc,
+                                           std::function<void(int)> onSelectEffect,
+                                           std::function<void()> onCloseFn)
+    : processor(proc),
+      onSelect(std::move(onSelectEffect)),
+      onClose(std::move(onCloseFn)),
+      listCanvas(*this) {
+    searchBox.setTextToShowWhenEmpty("Search effects (name, badge, category, description)...",
+                                     Palette::textMuted.withAlpha(0.65f));
+    searchBox.setColour(juce::TextEditor::backgroundColourId, Palette::charcoal);
+    searchBox.setColour(juce::TextEditor::textColourId, Palette::textLight);
+    searchBox.setColour(juce::TextEditor::outlineColourId, Palette::accentMint);
+    searchBox.setColour(juce::TextEditor::focusedOutlineColourId, Palette::accentMint);
+    searchBox.setColour(juce::CaretComponent::caretColourId, Palette::accentMint);
+    searchBox.setFont(juce::Font(juce::FontOptions(13.0f)));
+    searchBox.addListener(this);
+    addAndMakeVisible(searchBox);
+
+    clearBtn.setTooltip("Clear search");
+    clearBtn.onClick = [this]() {
+        searchBox.clear();
+        searchBox.grabKeyboardFocus();
+        rebuildFilteredList();
+    };
+    addAndMakeVisible(clearBtn);
+
+    closeBtn.setTooltip("Close effect browser (Esc)");
+    closeBtn.onClick = [this]() {
+        if (onClose) onClose();
+    };
+    addAndMakeVisible(closeBtn);
+
+    // Discover unique pedal categories in pedal category order
+    std::map<int, std::string> orderedCats;
+    for (const auto& eff : getEffectRegistry()) {
+        const std::string cat = eff.category.empty() ? "OTHER" : eff.category;
+        if (orderedCats.find(eff.categoryId) == orderedCats.end()) {
+            orderedCats[eff.categoryId] = cat;
+        }
+    }
+    categories.push_back("ALL");
+    for (const auto& kv : orderedCats) {
+        categories.push_back(kv.second);
+    }
+
+    for (const auto& cat : categories) {
+        auto btn = std::make_unique<juce::TextButton>(cat);
+        btn->setClickingTogglesState(false);
+        btn->onClick = [this, cat]() {
+            selectedCategory = cat;
+            updateCategoryButtonStates();
+            rebuildFilteredList();
+        };
+        addAndMakeVisible(*btn);
+        categoryButtons.push_back(std::move(btn));
+    }
+
+    listViewport.setViewedComponent(&listCanvas, false);
+    listViewport.setScrollBarsShown(true, false);
+    addAndMakeVisible(listViewport);
+
+    updateCategoryButtonStates();
+    rebuildFilteredList();
+}
+
+EffectBrowserOverlay::~EffectBrowserOverlay() {
+    searchBox.removeListener(this);
+}
+
+void EffectBrowserOverlay::openAndFocus() {
+    setVisible(true);
+    toFront(true);
+    rebuildFilteredList();
+    searchBox.grabKeyboardFocus();
+}
+
+void EffectBrowserOverlay::refreshSelection() {
+    listCanvas.repaint();
+}
+
+void EffectBrowserOverlay::updateCategoryButtonStates() {
+    for (size_t i = 0; i < categoryButtons.size() && i < categories.size(); ++i) {
+        categoryButtons[i]->setToggleState(categories[i] == selectedCategory, juce::dontSendNotification);
+    }
+}
+
+void EffectBrowserOverlay::textEditorTextChanged(juce::TextEditor&) {
+    rebuildFilteredList();
+}
+
+void EffectBrowserOverlay::textEditorReturnKeyPressed(juce::TextEditor&) {
+    for (const auto& item : listCanvas.items) {
+        if (!item.isHeader && item.effectIndex >= 0 && onSelect) {
+            onSelect(item.effectIndex);
+            return;
+        }
+    }
+}
+
+void EffectBrowserOverlay::textEditorEscapeKeyPressed(juce::TextEditor&) {
+    if (onClose) onClose();
+}
+
+void EffectBrowserOverlay::rebuildFilteredList() {
+    const juce::String query = searchBox.getText().trim().toLowerCase();
+    clearBtn.setVisible(query.isNotEmpty());
+
+    const auto& reg = getEffectRegistry();
+
+    // Group matching effects by (categoryId, categoryName)
+    struct GroupKey {
+        int catId;
+        std::string catName;
+        bool operator<(const GroupKey& o) const {
+            if (catId != o.catId) return catId < o.catId;
+            return catName < o.catName;
+        }
+    };
+    std::map<GroupKey, std::vector<int>> groups;
+
+    for (int i = 0; i < static_cast<int>(reg.size()); ++i) {
+        const auto& e = reg[static_cast<size_t>(i)];
+        const std::string cat = e.category.empty() ? "OTHER" : e.category;
+        if (selectedCategory != "ALL" && cat != selectedCategory) {
+            continue;
+        }
+        if (query.isNotEmpty()) {
+            const juce::String haystack = (juce::String(e.zd2Display) + " "
+                + juce::String(e.name) + " "
+                + juce::String(e.slug) + " "
+                + juce::String(e.zd2Badge) + " "
+                + juce::String(e.zd2Filename) + " "
+                + juce::String(cat) + " "
+                + juce::String(e.description)).toLowerCase();
+            if (!haystack.contains(query)) {
+                continue;
+            }
+        }
+        groups[{ e.categoryId, cat }].push_back(i);
+    }
+
+    listCanvas.items.clear();
+    listCanvas.hoveredRow = -1;
+
+    for (const auto& kv : groups) {
+        ListItem hdr;
+        hdr.isHeader = true;
+        hdr.headerText = juce::String(kv.first.catName) + "  (" + juce::String(static_cast<int>(kv.second.size())) + ")";
+        listCanvas.items.push_back(std::move(hdr));
+
+        for (int idx : kv.second) {
+            ListItem row;
+            row.isHeader = false;
+            row.effectIndex = idx;
+            listCanvas.items.push_back(std::move(row));
+        }
+    }
+
+    const int viewW = std::max(100, listViewport.getWidth() - 10);
+    const int contentH = std::max(listCanvas.totalHeight(), listViewport.getHeight());
+    listCanvas.setSize(viewW, contentH);
+    listCanvas.repaint();
+}
+
+void EffectBrowserOverlay::paint(juce::Graphics& g) {
+    auto b = getLocalBounds().toFloat();
+    g.setColour(Palette::charcoalDark);
+    g.fillRoundedRectangle(b, 8.0f);
+    g.setColour(Palette::accentMint);
+    g.drawRoundedRectangle(b.reduced(1.0f), 8.0f, 1.5f);
+}
+
+void EffectBrowserOverlay::resized() {
+    auto area = getLocalBounds().reduced(10);
+
+    // Search row
+    auto searchRow = area.removeFromTop(28);
+    closeBtn.setBounds(searchRow.removeFromRight(56));
+    searchRow.removeFromRight(4);
+    clearBtn.setBounds(searchRow.removeFromRight(26));
+    searchRow.removeFromRight(4);
+    searchBox.setBounds(searchRow);
+
+    area.removeFromTop(8);
+
+    // Category pill rows (wrap neatly)
+    const int pillH = 22;
+    const int gap = 4;
+    int x = area.getX();
+    int y = area.getY();
+    int maxX = area.getRight();
+
+    for (size_t i = 0; i < categoryButtons.size(); ++i) {
+        const int labelLen = static_cast<int>(categories[i].size());
+        const int pillW = std::clamp(labelLen * 8 + 16, 42, 108);
+        if (x + pillW > maxX && x > area.getX()) {
+            x = area.getX();
+            y += pillH + gap;
+        }
+        categoryButtons[i]->setBounds(x, y, std::min(pillW, maxX - x), pillH);
+        x += pillW + gap;
+    }
+
+    const int catBlockH = (y - area.getY()) + pillH;
+    area.removeFromTop(catBlockH + 8);
+
+    listViewport.setBounds(area);
+    const int viewW = std::max(100, area.getWidth() - 10);
+    const int contentH = std::max(listCanvas.totalHeight(), area.getHeight());
+    listCanvas.setSize(viewW, contentH);
 }
 
 // ============================================================================
@@ -214,13 +558,22 @@ void FootswitchBar::mouseUp(const juce::MouseEvent&) {
 MultiFxAudioProcessorEditor::MultiFxAudioProcessorEditor(MultiFxAudioProcessor& p)
     : AudioProcessorEditor(&p),
       processor(p),
-      footswitchBar(p) {
+      footswitchBar(p),
+      browserOverlay(
+          p,
+          [this](int idx) {
+              processor.selectEffect(idx);
+              toggleBrowser(false);
+          },
+          [this]() { toggleBrowser(false); }) {
     setLookAndFeel(&lookAndFeel);
 
     prevBtn.onClick = [this]() { processor.stepEffect(-1); };
     nextBtn.onClick = [this]() { processor.stepEffect(+1); };
-    effectMenuBtn.onClick = [this]() { showEffectPopupMenu(); };
-    effectMenuBtn.setTooltip("Click to pick any effect from the full list");
+    effectMenuBtn.onClick = [this]() { toggleBrowser(!browserOverlay.isVisible()); };
+    effectMenuBtn.setTooltip("Open grouped effect browser & search");
+    searchBtn.onClick = [this]() { toggleBrowser(!browserOverlay.isVisible()); };
+    searchBtn.setTooltip("Search effects by name, category, badge, or description");
 
     osBtn1x.onClick = [this]() { processor.setOversamplingIndex(0); };
     osBtn2x.onClick = [this]() { processor.setOversamplingIndex(1); };
@@ -244,6 +597,7 @@ MultiFxAudioProcessorEditor::MultiFxAudioProcessorEditor(MultiFxAudioProcessor& 
     addAndMakeVisible(prevBtn);
     addAndMakeVisible(nextBtn);
     addAndMakeVisible(effectMenuBtn);
+    addAndMakeVisible(searchBtn);
     addAndMakeVisible(osBtn1x);
     addAndMakeVisible(osBtn2x);
     addAndMakeVisible(osBtn4x);
@@ -256,6 +610,8 @@ MultiFxAudioProcessorEditor::MultiFxAudioProcessorEditor(MultiFxAudioProcessor& 
     addChildComponent(unlatchBtn);
     addAndMakeVisible(footswitchBar);
 
+    addChildComponent(browserOverlay);
+
     rebuildControlsForEffect(processor.getActiveEffectIndex());
     startTimerHz(20);
 }
@@ -265,22 +621,15 @@ MultiFxAudioProcessorEditor::~MultiFxAudioProcessorEditor() {
     setLookAndFeel(nullptr);
 }
 
-void MultiFxAudioProcessorEditor::showEffectPopupMenu() {
-    juce::PopupMenu menu;
-    const auto& reg = getEffectRegistry();
-    const int cur = processor.getActiveEffectIndex();
-    for (int i = 0; i < static_cast<int>(reg.size()); ++i) {
-        const auto& e = reg[static_cast<size_t>(i)];
-        juce::String label = juce::String(i + 1).paddedLeft('0', 2) + "  "
-            + juce::String(e.zd2Display) + "  (" + juce::String(e.name) + ")";
-        menu.addItem(i + 1, label, true, i == cur);
+void MultiFxAudioProcessorEditor::toggleBrowser(bool show) {
+    if (show) {
+        browserOverlay.openAndFocus();
+    } else {
+        browserOverlay.setVisible(false);
     }
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&effectMenuBtn),
-                       [this](int result) {
-                           if (result > 0) {
-                               processor.selectEffect(result - 1);
-                           }
-                       });
+    searchBtn.setToggleState(show, juce::dontSendNotification);
+    effectMenuBtn.setToggleState(show, juce::dontSendNotification);
+    resized();
 }
 
 void MultiFxAudioProcessorEditor::rebuildControlsForEffect(int effectIdx) {
@@ -317,10 +666,11 @@ void MultiFxAudioProcessorEditor::rebuildControlsForEffect(int effectIdx) {
     const int contentH = radioH + knobsH + (radioRows.empty() || knobTiles.empty() ? 0 : 8) + 8;
     const int fswH = eff.zd2Footswitch ? 82 : 48;
     const int headerAndLcdH = 186;
-    const int desiredH = std::clamp(headerAndLcdH + contentH + fswH + 24, 480, 820);
+    const int desiredH = std::clamp(headerAndLcdH + contentH + fswH + 24, 540, 820);
 
     setSize(468, desiredH);
     updateHeaderStates();
+    browserOverlay.refreshSelection();
     resized();
     repaint();
 }
@@ -398,20 +748,27 @@ void MultiFxAudioProcessorEditor::paint(juce::Graphics& g) {
 
     topRow.removeFromLeft(10.0f);
 
-    // Right-aligned zd2_filename & zd2_dspload info
-    juce::String infoText = eff.zd2Filename;
-    if (!eff.zd2DspLoad.empty()) {
-        if (infoText.isNotEmpty()) infoText += "  |  ";
-        infoText += "DSP " + juce::String(eff.zd2DspLoad) + "%";
+    // Right-aligned category, zd2_filename & zd2_dspload info
+    juce::String infoText;
+    if (!eff.category.empty()) {
+        infoText += eff.category;
     }
-    auto infoArea = topRow.removeFromRight(155.0f);
+    if (!eff.zd2Filename.empty()) {
+        if (infoText.isNotEmpty()) infoText += " | ";
+        infoText += eff.zd2Filename;
+    }
+    if (!eff.zd2DspLoad.empty()) {
+        if (infoText.isNotEmpty()) infoText += " | ";
+        infoText += juce::String(eff.zd2DspLoad) + "%";
+    }
+    auto infoArea = topRow.removeFromRight(195.0f);
     g.setColour(Palette::lcdInkSubtle);
-    g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
+    g.setFont(juce::Font(juce::FontOptions(10.8f, juce::Font::bold)));
     g.drawFittedText(infoText, infoArea.toNearestInt(), juce::Justification::centredRight, 1);
 
     // Main zd2_display title
     g.setColour(Palette::lcdInk);
-    g.setFont(juce::Font(juce::FontOptions(20.0f, juce::Font::bold)));
+    g.setFont(juce::Font(juce::FontOptions(19.5f, juce::Font::bold)));
     g.drawFittedText(eff.zd2Display.empty() ? eff.name : eff.zd2Display,
                      topRow.toNearestInt(), juce::Justification::centredLeft, 1);
 
@@ -438,11 +795,13 @@ void MultiFxAudioProcessorEditor::resized() {
 
     // Top navigation & oversampling bar
     auto topBar = area.removeFromTop(30);
-    prevBtn.setBounds(topBar.removeFromLeft(34));
+    prevBtn.setBounds(topBar.removeFromLeft(30));
     topBar.removeFromLeft(4);
-    effectMenuBtn.setBounds(topBar.removeFromLeft(74));
+    effectMenuBtn.setBounds(topBar.removeFromLeft(64));
     topBar.removeFromLeft(4);
-    nextBtn.setBounds(topBar.removeFromLeft(34));
+    nextBtn.setBounds(topBar.removeFromLeft(30));
+    topBar.removeFromLeft(6);
+    searchBtn.setBounds(topBar.removeFromLeft(50));
 
     auto osArea = topBar.removeFromRight(136);
     const int osW = 42;
@@ -454,6 +813,9 @@ void MultiFxAudioProcessorEditor::resized() {
 
     // Reserve space for LCD (painted directly at y=52..176)
     area.removeFromTop(144);
+
+    // Browser overlay covers everything below the LCD when open
+    browserOverlay.setBounds(area);
 
     // Bottom footswitch section
     const auto& eff = processor.getActiveEffect();

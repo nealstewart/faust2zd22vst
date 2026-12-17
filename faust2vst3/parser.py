@@ -14,6 +14,37 @@ DEFAULT_LFO_SYNC_NOTES: List[str] = [
     "1/4T", "1/8.", "1/4", "1/4.", "1/2",
 ]
 
+# Official Zoom MS-70CDR+ / MS-50G+ top-byte category IDs from `zd2_id`
+ZOOM_CATEGORY_MAP: Dict[int, str] = {
+    1: "DYNAMICS",
+    2: "FILTER",
+    3: "DRIVE",
+    4: "PREAMP",
+    5: "CAB",
+    6: "MODULATION",
+    7: "SFX",
+    8: "DELAY",
+    9: "REVERB",
+}
+
+
+def _category_from_zd2_id(zd2_id: str, explicit_cat: str = "") -> tuple[int, str]:
+    if explicit_cat:
+        cat_upper = explicit_cat.strip().upper()
+        for cid, cname in ZOOM_CATEGORY_MAP.items():
+            if cname == cat_upper:
+                return cid, cname
+        return 99, cat_upper
+    hex_str = zd2_id.strip().lower().removeprefix("0x")
+    if len(hex_str) >= 2:
+        try:
+            top = int(hex_str[:2], 16)
+            if top in ZOOM_CATEGORY_MAP:
+                return top, ZOOM_CATEGORY_MAP[top]
+        except ValueError:
+            pass
+    return 99, "OTHER"
+
 
 @dataclass
 class TimeSyncSpec:
@@ -71,6 +102,9 @@ class EffectSpec:
     zd2_filename: str
     zd2_badge: str
     zd2_dspload: str
+    zd2_id: str = ""
+    category_id: int = 99
+    category: str = "OTHER"
     zd2_footswitch: bool = False
     footswitch_default_unlatch: bool = False
     description: str = ""
@@ -158,6 +192,9 @@ def parse_dsp_file(dsp_path: Path, slug: Optional[str] = None) -> EffectSpec:
     zd2_filename = decl.get("zd2_filename") or re.sub(r"[^A-Za-z0-9]", "", eff_slug).upper()[:8]
     zd2_badge = decl.get("zd2_badge") or re.sub(r"[^A-Za-z0-9]", "", zd2_display).upper()[:2] or "FX"
     zd2_dspload = decl.get("zd2_dspload", "")
+    zd2_id = decl.get("zd2_id", "").strip().lower().removeprefix("0x")
+    explicit_cat = decl.get("zd2_category") or decl.get("category") or ""
+    category_id, category = _category_from_zd2_id(zd2_id, explicit_cat)
     description = decl.get("description") or decl.get("zd2_description") or ""
     credits = decl.get("credits") or decl.get("zd2_credits") or ""
     author = decl.get("author") or decl.get("zd2_author") or ""
@@ -308,6 +345,9 @@ def parse_dsp_file(dsp_path: Path, slug: Optional[str] = None) -> EffectSpec:
         zd2_filename=zd2_filename,
         zd2_badge=zd2_badge,
         zd2_dspload=zd2_dspload,
+        zd2_id=zd2_id,
+        category_id=category_id,
+        category=category,
         zd2_footswitch=zd2_footswitch,
         footswitch_default_unlatch=footswitch_default_unlatch,
         description=description,
@@ -330,5 +370,5 @@ def discover_effects(input_dir: Path) -> List[EffectSpec]:
             continue
         effects.append(parse_dsp_file(dsp_path, slug=dsp_path.stem))
 
-    effects.sort(key=lambda e: (e.zd2_display.lower(), e.slug.lower()))
+    effects.sort(key=lambda e: (e.category_id, e.zd2_display.lower(), e.slug.lower()))
     return effects
