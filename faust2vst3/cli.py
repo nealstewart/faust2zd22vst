@@ -35,12 +35,23 @@ def _plugin_code_from_name(name: str) -> str:
     return f"{c0}{c1}{c2}{c3}"
 
 
+def _dir_is_writable(path: Path) -> bool:
+    if not path.is_dir():
+        return False
+    probe = path / ".faust2vst3_write_test"
+    try:
+        probe.write_bytes(b"")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
 def _default_system_vst3_dir() -> Path:
     sys_name = platform.system()
     if sys_name == "Windows":
         sys_dir = Path(r"C:\Program Files\Common Files\VST3")
-        # Prefer system dir if writable; otherwise fall back to per-user VST3 dir
-        if sys_dir.is_dir() and os.access(sys_dir, os.W_OK):
+        if _dir_is_writable(sys_dir):
             return sys_dir
         local_app = os.environ.get("LOCALAPPDATA")
         if local_app:
