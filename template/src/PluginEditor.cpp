@@ -326,8 +326,8 @@ void EffectBrowserOverlay::ListCanvas::paint(juce::Graphics& g) {
             g.drawFittedText(eff.zd2Filename, rightMeta, juce::Justification::centredRight, 1);
 
             // Display title + friendly name
-            juce::String title = eff.zd2Display.empty() ? eff.name : eff.zd2Display;
-            if (!eff.name.empty() && !title.equalsIgnoreCase(eff.name)) {
+            juce::String title = eff.zd2Display.empty() ? juce::String(eff.name) : juce::String(eff.zd2Display);
+            if (!eff.name.empty() && !title.equalsIgnoreCase(juce::String(eff.name))) {
                 title += "  -  " + juce::String(eff.name);
             }
             g.setColour(isActive ? Palette::lcdInk : Palette::textLight);
@@ -751,11 +751,11 @@ void MultiFxAudioProcessorEditor::paint(juce::Graphics& g) {
     // Right-aligned category, zd2_filename & zd2_dspload info
     juce::String infoText;
     if (!eff.category.empty()) {
-        infoText += eff.category;
+        infoText += juce::String(eff.category);
     }
     if (!eff.zd2Filename.empty()) {
         if (infoText.isNotEmpty()) infoText += " | ";
-        infoText += eff.zd2Filename;
+        infoText += juce::String(eff.zd2Filename);
     }
     if (!eff.zd2DspLoad.empty()) {
         if (infoText.isNotEmpty()) infoText += " | ";
