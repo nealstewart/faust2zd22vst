@@ -185,6 +185,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Wipe cached generated DSPs and build objects for this plugin before building.",
     )
+    p.add_argument(
+        "--osx-arch",
+        default=None,
+        help='macOS CMake architectures (e.g. "arm64;x86_64" for Universal binary).',
+    )
+    p.add_argument(
+        "--osx-deployment-target",
+        default="11.0",
+        help='macOS minimum deployment target (default: "11.0").',
+    )
     return p
 
 
@@ -288,6 +298,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         f"-DFAUST2VST3_PLUGIN_CODE={plugin_code}",
         f"-DFETCHCONTENT_BASE_DIR={juce_cache_dir.as_posix()}",
     ])
+
+    if platform.system() == "Darwin":
+        if args.osx_arch:
+            cfg_cmd.append(f"-DCMAKE_OSX_ARCHITECTURES={args.osx_arch}")
+        if args.osx_deployment_target:
+            cfg_cmd.append(f"-DCMAKE_OSX_DEPLOYMENT_TARGET={args.osx_deployment_target}")
 
     print("[faust2vst3] Configuring CMake + JUCE...", flush=True)
     subprocess.run(cfg_cmd, env=tc.env, check=True)
