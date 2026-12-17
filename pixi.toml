@@ -1,0 +1,15 @@
+[workspace]
+name = "faust2vst3"
+channels = ["conda-forge"]
+platforms = ["win-64", "osx-arm64", "osx-64", "linux-64"]
+
+[dependencies]
+python = ">=3.11,<3.14"
+cmake = ">=3.25"
+ninja = ">=1.11"
+clang = "*"
+lld = "*"
+llvm-tools = "*"
+
+[tasks]
+build-zoom = "python -m faust2vst3 ../zoom-faust-fx/effects ./out --name \"HvervEffects\""

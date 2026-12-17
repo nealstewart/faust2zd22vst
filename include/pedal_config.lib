@@ -1,0 +1,7 @@
+// include/pedal_config.lib
+//
+// Desktop / VST3 oversampled build configuration shadowing `pedal_config.lib`.
+// Scales SDRAM delay ring buffers by 8x so oversampled (up to 4x @ 96 kHz = 384 kHz)
+// VST3 builds never clip delay lines while leaving hardware builds untouched.
+
+PD_BUF_SCALE = 8;

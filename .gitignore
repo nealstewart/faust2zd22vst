@@ -1,0 +1,11 @@
+.pixi/
+.build-cache/
+.xwin-cache/
+build/
+out/
+dist/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+*.vst3/

@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "faust2vst3"
+version = "0.1.0"
+description = "Compile a directory of faust2zd2-formatted Faust .dsp effects into a single native JUCE VST3 multi-effect plugin."
+requires-python = ">=3.11"
+readme = "README.md"
+
+[project.scripts]
+faust2vst3 = "faust2vst3.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["faust2vst3*"]
