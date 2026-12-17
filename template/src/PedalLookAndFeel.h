@@ -22,6 +22,8 @@ namespace Palette {
 
     inline const juce::Colour accentMint         { 0xff6ee7b7 };
     inline const juce::Colour accentMintDim      { 0xff2c5e4b };
+    inline const juce::Colour meterAmber         { 0xfffbbf24 };
+    inline const juce::Colour meterCoral         { 0xfff87171 };
 
     inline const juce::Colour textLight          { 0xfff1f5f9 };
     inline const juce::Colour textMuted          { 0xffcbd5e1 };

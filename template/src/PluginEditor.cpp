@@ -148,6 +148,203 @@ void KnobTileControl::resized() {
 }
 
 // ============================================================================
+// GainStagingStrip — flat IN/OUT trims + LINK + PEDAL + headroom/clip meters
+// ============================================================================
+
+GainStagingStrip::DragDbPill::DragDbPill(const juce::String& prefixText)
+    : prefix(prefixText) {
+    setSliderStyle(juce::Slider::LinearBarVertical);
+    setTextBoxStyle(juce::Slider::NoTextBox, false, 0, 0);
+    setMouseDragSensitivity(120);
+}
+
+void GainStagingStrip::DragDbPill::paint(juce::Graphics& g) {
+    auto b = getLocalBounds().toFloat().reduced(0.5f);
+    g.setColour(isMouseOverOrDragging() ? Palette::charcoalLight : Palette::charcoalDark);
+    g.fillRoundedRectangle(b, 5.0f);
+    g.setColour(isMouseOverOrDragging() ? Palette::accentMint : Palette::charcoalBorder);
+    g.drawRoundedRectangle(b, 5.0f, 1.2f);
+
+    char valBuf[24];
+    std::snprintf(valBuf, sizeof(valBuf), "%+.1f", static_cast<float>(getValue()));
+
+    auto inner = getLocalBounds().reduced(4, 1);
+    auto top = inner.removeFromTop(12);
+    g.setColour(Palette::textMuted);
+    g.setFont(juce::Font(juce::FontOptions(9.5f, juce::Font::bold)));
+    g.drawText(prefix + " dB", top, juce::Justification::centred);
+
+    g.setColour(Palette::accentMint);
+    g.setFont(juce::Font(juce::FontOptions(11.5f, juce::Font::bold)));
+    g.drawText(valBuf, inner, juce::Justification::centred);
+}
+
+GainStagingStrip::GainStagingStrip(MultiFxAudioProcessor& proc) : processor(proc) {
+    inSlider.setDoubleClickReturnValue(true, -12.0);
+    inSlider.setTooltip("Pre-DSP Input Gain (-24 to +24 dB). Drag vertically. Aim for mint (-18 dBFS) on the IN meter for authentic Zoom pedal saturation.");
+    outSlider.setDoubleClickReturnValue(true, 12.0);
+    outSlider.setTooltip("Post-DSP Output Gain (-24 to +24 dB). Drag vertically. Trim down if the OUT meter turns red (> 0 dBFS).");
+
+    inAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
+        processor.getAPVTS(), "in_gain", inSlider);
+    outAttach = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
+        processor.getAPVTS(), "out_gain", outSlider);
+
+    linkBtn.setClickingTogglesState(false);
+    linkBtn.setTooltip("Inverse-link IN and OUT gains so pushing saturation keeps output loudness constant. Unlink to trim OUT independently.");
+    linkBtn.onClick = [this]() {
+        processor.setGainLinked(!processor.isGainLinked());
+        tickMeters();
+    };
+
+    pedalBtn.setClickingTogglesState(false);
+    pedalBtn.setTooltip("PEDAL (-12 dB IN / +12 dB OUT): calibrates hot DAW tracks to Zoom's -18 dBFS pedal bus. Click again for RAW (0 / 0 dB).");
+    pedalBtn.onClick = [this]() {
+        processor.setPedalCalibration(!processor.isPedalCalibrated());
+        tickMeters();
+    };
+
+    addAndMakeVisible(inSlider);
+    addAndMakeVisible(outSlider);
+    addAndMakeVisible(linkBtn);
+    addAndMakeVisible(pedalBtn);
+}
+
+void GainStagingStrip::tickMeters() {
+    const float rawIn = processor.consumeDspInPeak();
+    const float rawOut = processor.consumePluginOutPeak();
+
+    const float inDb = (rawIn > 1e-5f) ? juce::Decibels::gainToDecibels(rawIn) : -60.0f;
+    const float outDb = (rawOut > 1e-5f) ? juce::Decibels::gainToDecibels(rawOut) : -60.0f;
+
+    // Fast attack, smooth release
+    smoothedInDb = (inDb > smoothedInDb) ? inDb : (smoothedInDb - 2.2f);
+    smoothedOutDb = (outDb > smoothedOutDb) ? outDb : (smoothedOutDb - 2.2f);
+    smoothedInDb = std::max(-60.0f, smoothedInDb);
+    smoothedOutDb = std::max(-60.0f, smoothedOutDb);
+
+    if (inDb > -6.0f) hotInHoldTicks = 30;
+    else if (hotInHoldTicks > 0) --hotInHoldTicks;
+
+    if (outDb > 0.0f) clipOutHoldTicks = 30;
+    else if (clipOutHoldTicks > 0) --clipOutHoldTicks;
+
+    linkBtn.setToggleState(processor.isGainLinked(), juce::dontSendNotification);
+    pedalBtn.setToggleState(processor.isPedalCalibrated(), juce::dontSendNotification);
+
+    inSlider.repaint();
+    outSlider.repaint();
+    repaint();
+}
+
+void GainStagingStrip::paint(juce::Graphics& g) {
+    auto b = getLocalBounds().toFloat();
+    g.setColour(Palette::enclosurePanel);
+    g.fillRoundedRectangle(b, 7.0f);
+    g.setColour(Palette::enclosureBorder);
+    g.drawRoundedRectangle(b.reduced(0.5f), 7.0f, 1.0f);
+
+    // Subtle amber cue around PEDAL button when signal into DSP is hot (> -6 dBFS) while PEDAL is off
+    if (hotInHoldTicks > 0 && !processor.isPedalCalibrated()) {
+        auto pb = pedalBtn.getBounds().toFloat().expanded(1.5f);
+        g.setColour(Palette::meterAmber);
+        g.drawRoundedRectangle(pb, 6.0f, 1.8f);
+    }
+
+    // --- Post-IN DSP Headroom Meter (-48..0 dBFS, sweet spot -24..-12 dBFS centered on -18) ---
+    {
+        auto m = inMeterBounds.toFloat();
+        auto bar = m.withTrimmedTop(12.0f).reduced(0.0f, 3.0f);
+
+        // Top micro label
+        juce::String cue = "DSP IN";
+        juce::Colour cueCol = Palette::textMuted;
+        if (smoothedInDb > -3.0f) { cue = "HOT!"; cueCol = Palette::meterCoral; }
+        else if (smoothedInDb > -12.0f) { cue = "DRIVE"; cueCol = Palette::meterAmber; }
+        else if (smoothedInDb >= -24.0f) { cue = "SWEET"; cueCol = Palette::accentMint; }
+        g.setColour(cueCol);
+        g.setFont(juce::Font(juce::FontOptions(9.0f, juce::Font::bold)));
+        g.drawText(cue, m.withHeight(11.0f).toNearestInt(), juce::Justification::centred);
+
+        // Meter trough
+        g.setColour(Palette::charcoalDark);
+        g.fillRoundedRectangle(bar, 3.0f);
+
+        // Sweet-spot (-24..-12 dBFS) subtle marker band inside trough
+        const float x24 = bar.getX() + bar.getWidth() * ((-24.0f + 48.0f) / 48.0f);
+        const float x12 = bar.getX() + bar.getWidth() * ((-12.0f + 48.0f) / 48.0f);
+        g.setColour(Palette::accentMintDim.withAlpha(0.45f));
+        g.fillRect(x24, bar.getY(), x12 - x24, bar.getHeight());
+
+        // Active fill
+        const float norm = std::clamp((smoothedInDb + 48.0f) / 48.0f, 0.0f, 1.0f);
+        if (norm > 0.01f) {
+            juce::Colour fillCol = Palette::accentMint;
+            if (smoothedInDb > -3.0f) fillCol = Palette::meterCoral;
+            else if (smoothedInDb > -12.0f) fillCol = Palette::meterAmber;
+            g.setColour(fillCol);
+            g.fillRoundedRectangle(bar.withWidth(bar.getWidth() * norm), 3.0f);
+        }
+
+        // -18 dBFS target tick
+        const float x18 = bar.getX() + bar.getWidth() * ((-18.0f + 48.0f) / 48.0f);
+        g.setColour(Palette::textLight.withAlpha(0.85f));
+        g.drawVerticalLine(static_cast<int>(x18), bar.getY() - 1.0f, bar.getBottom() + 1.0f);
+    }
+
+    // --- Post-OUT Level / Clip Meter (-48..+6 dBFS, 0 dBFS clip tick) ---
+    {
+        auto m = outMeterBounds.toFloat();
+        auto bar = m.withTrimmedTop(12.0f).reduced(0.0f, 3.0f);
+
+        juce::String cue = (clipOutHoldTicks > 0) ? "CLIP!" : "OUT LVL";
+        juce::Colour cueCol = (clipOutHoldTicks > 0) ? Palette::meterCoral : Palette::textMuted;
+        g.setColour(cueCol);
+        g.setFont(juce::Font(juce::FontOptions(9.0f, juce::Font::bold)));
+        g.drawText(cue, m.withHeight(11.0f).toNearestInt(), juce::Justification::centred);
+
+        g.setColour(Palette::charcoalDark);
+        g.fillRoundedRectangle(bar, 3.0f);
+
+        const float norm = std::clamp((smoothedOutDb + 48.0f) / 54.0f, 0.0f, 1.0f);
+        if (norm > 0.01f) {
+            juce::Colour fillCol = (smoothedOutDb > 0.0f || clipOutHoldTicks > 0)
+                ? Palette::meterCoral
+                : (smoothedOutDb > -3.0f ? Palette::meterAmber : Palette::accentMint);
+            g.setColour(fillCol);
+            g.fillRoundedRectangle(bar.withWidth(bar.getWidth() * norm), 3.0f);
+        }
+
+        // 0 dBFS tick mark
+        const float x0 = bar.getX() + bar.getWidth() * (48.0f / 54.0f);
+        g.setColour(Palette::textLight.withAlpha(0.85f));
+        g.drawVerticalLine(static_cast<int>(x0), bar.getY() - 1.0f, bar.getBottom() + 1.0f);
+    }
+}
+
+void GainStagingStrip::resized() {
+    auto area = getLocalBounds().reduced(6, 4);
+    inSlider.setBounds(area.removeFromLeft(56));
+    area.removeFromLeft(6);
+    outSlider.setBounds(area.removeFromRight(56));
+    area.removeFromRight(6);
+
+    // Center LINK & PEDAL pills
+    const int centerW = 104;
+    auto center = area.withSizeKeepingCentre(centerW, 24);
+    linkBtn.setBounds(center.removeFromLeft(46));
+    center.removeFromLeft(4);
+    pedalBtn.setBounds(center);
+
+    inMeterBounds = juce::Rectangle<int>(area.getX(), area.getY(),
+                                         std::max(10, center.getX() - area.getX() - 6),
+                                         area.getHeight());
+    outMeterBounds = juce::Rectangle<int>(center.getRight() + 6, area.getY(),
+                                          std::max(10, area.getRight() - center.getRight() - 6),
+                                          area.getHeight());
+}
+
+// ============================================================================
 // FootswitchBar — flat ENGAGED / BYPASSED stomp bar with status LED
 // ============================================================================
 
@@ -558,6 +755,7 @@ void EffectBrowserOverlay::resized() {
 MultiFxAudioProcessorEditor::MultiFxAudioProcessorEditor(MultiFxAudioProcessor& p)
     : AudioProcessorEditor(&p),
       processor(p),
+      gainStrip(p),
       footswitchBar(p),
       browserOverlay(
           p,
@@ -601,6 +799,7 @@ MultiFxAudioProcessorEditor::MultiFxAudioProcessorEditor(MultiFxAudioProcessor& 
     addAndMakeVisible(osBtn1x);
     addAndMakeVisible(osBtn2x);
     addAndMakeVisible(osBtn4x);
+    addAndMakeVisible(gainStrip);
 
     controlsViewport.setViewedComponent(&controlsContent, false);
     controlsViewport.setScrollBarsShown(true, false);
@@ -665,8 +864,8 @@ void MultiFxAudioProcessorEditor::rebuildControlsForEffect(int effectIdx) {
     const int knobsH = knobRows * 108;
     const int contentH = radioH + knobsH + (radioRows.empty() || knobTiles.empty() ? 0 : 8) + 8;
     const int fswH = eff.zd2Footswitch ? 82 : 48;
-    const int headerAndLcdH = 186;
-    const int desiredH = std::clamp(headerAndLcdH + contentH + fswH + 24, 540, 820);
+    const int headerAndLcdH = 232;
+    const int desiredH = std::clamp(headerAndLcdH + contentH + fswH + 24, 580, 840);
 
     setSize(468, desiredH);
     updateHeaderStates();
@@ -714,6 +913,7 @@ void MultiFxAudioProcessorEditor::timerCallback() {
     for (auto& k : knobTiles) {
         k->updateValuePill();
     }
+    gainStrip.tickMeters();
 }
 
 void MultiFxAudioProcessorEditor::paint(juce::Graphics& g) {
@@ -812,9 +1012,13 @@ void MultiFxAudioProcessorEditor::resized() {
     osBtn4x.setBounds(osArea.removeFromLeft(osW));
 
     // Reserve space for LCD (painted directly at y=52..176)
-    area.removeFromTop(144);
+    area.removeFromTop(140);
 
-    // Browser overlay covers everything below the LCD when open
+    // Compact Gain Staging Strip directly below LCD
+    gainStrip.setBounds(area.removeFromTop(38));
+    area.removeFromTop(8);
+
+    // Browser overlay covers everything below the gain strip when open
     browserOverlay.setBounds(area);
 
     // Bottom footswitch section

@@ -51,6 +51,42 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attachment;
 };
 
+class GainStagingStrip : public juce::Component {
+public:
+    explicit GainStagingStrip(MultiFxAudioProcessor& proc);
+    ~GainStagingStrip() override = default;
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+    void tickMeters();
+
+private:
+    class DragDbPill : public juce::Slider {
+    public:
+        DragDbPill(const juce::String& prefixText);
+        void paint(juce::Graphics& g) override;
+    private:
+        juce::String prefix;
+    };
+
+    MultiFxAudioProcessor& processor;
+    DragDbPill inSlider { "IN" };
+    DragDbPill outSlider { "OUT" };
+    juce::TextButton linkBtn { "LINK" };
+    juce::TextButton pedalBtn { "PEDAL" };
+
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> inAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> outAttach;
+
+    float smoothedInDb = -60.0f;
+    float smoothedOutDb = -60.0f;
+    int hotInHoldTicks = 0;
+    int clipOutHoldTicks = 0;
+
+    juce::Rectangle<int> inMeterBounds;
+    juce::Rectangle<int> outMeterBounds;
+};
+
 class FootswitchBar : public juce::Component {
 public:
     explicit FootswitchBar(MultiFxAudioProcessor& proc);
@@ -159,6 +195,9 @@ private:
     juce::TextButton osBtn1x { "1x" };
     juce::TextButton osBtn2x { "2x" };
     juce::TextButton osBtn4x { "4x" };
+
+    // Gain-staging strip with live DSP headroom & clip cues
+    GainStagingStrip gainStrip;
 
     // Dynamic control area inside a flat viewport (only scrolls if >10 params)
     juce::Viewport controlsViewport;

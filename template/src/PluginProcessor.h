@@ -60,6 +60,17 @@ public:
     int getOversamplingIndex() const;
     void setOversamplingIndex(int osIndex);
 
+    float getInGainDb() const;
+    float getOutGainDb() const;
+    bool isGainLinked() const;
+    void setGainLinked(bool linked);
+    void setPedalCalibration(bool enabled);
+    bool isPedalCalibrated() const;
+
+    // Lock-free peak meters (linear amplitude, reset on read)
+    float consumeDspInPeak() { return dspInPeak.exchange(0.0f, std::memory_order_acq_rel); }
+    float consumePluginOutPeak() { return pluginOutPeak.exchange(0.0f, std::memory_order_acq_rel); }
+
     static juce::String paramSlotId(int slotIndex);
 
 private:
@@ -74,7 +85,12 @@ private:
     std::atomic<int> activeEffectIndex { 0 };
     std::atomic<int> activeOsIndex { 0 };
     std::atomic<bool> isSwitchingEffect { false };
+    std::atomic<bool> isUpdatingLinkedGain { false };
     std::atomic<bool> isPrepared { false };
+    std::atomic<float> dspInPeak { 0.0f };
+    std::atomic<float> pluginOutPeak { 0.0f };
+    float lastInGainDb = -12.0f;
+    float lastOutGainDb = 12.0f;
 
     juce::AudioProcessorValueTreeState apvts;
 
@@ -94,6 +110,8 @@ private:
     juce::AudioBuffer<float> faustOutBuffer;
 
     juce::SmoothedValue<float, juce::ValueSmoothingTypes::Linear> bypassWetMix;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> inGainSmooth;
+    juce::SmoothedValue<float, juce::ValueSmoothingTypes::Multiplicative> outGainSmooth;
 
     // Per-effect saved normalized parameters & footswitch mode
     std::vector<std::vector<float>> savedEffectParams;
@@ -103,6 +121,9 @@ private:
     std::atomic<float>* effectParamRaw = nullptr;
     std::atomic<float>* bypassParamRaw = nullptr;
     std::atomic<float>* osParamRaw = nullptr;
+    std::atomic<float>* inGainParamRaw = nullptr;
+    std::atomic<float>* outGainParamRaw = nullptr;
+    std::atomic<float>* gainLinkParamRaw = nullptr;
     std::vector<std::atomic<float>*> slotParamRaws;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MultiFxAudioProcessor)

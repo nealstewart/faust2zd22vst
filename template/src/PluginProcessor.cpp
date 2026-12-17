@@ -78,6 +78,9 @@ MultiFxAudioProcessor::MultiFxAudioProcessor()
     effectParamRaw = apvts.getRawParameterValue("effect");
     bypassParamRaw = apvts.getRawParameterValue("bypass");
     osParamRaw = apvts.getRawParameterValue("oversampling");
+    inGainParamRaw = apvts.getRawParameterValue("in_gain");
+    outGainParamRaw = apvts.getRawParameterValue("out_gain");
+    gainLinkParamRaw = apvts.getRawParameterValue("gain_link");
 
     slotParamRaws.resize(static_cast<size_t>(maxSlots), nullptr);
     for (int k = 0; k < maxSlots; ++k) {
@@ -97,6 +100,8 @@ MultiFxAudioProcessor::MultiFxAudioProcessor()
 
     apvts.addParameterListener("effect", this);
     apvts.addParameterListener("oversampling", this);
+    apvts.addParameterListener("in_gain", this);
+    apvts.addParameterListener("out_gain", this);
     for (int k = 0; k < maxSlots; ++k) {
         apvts.addParameterListener(paramSlotId(k), this);
     }
@@ -113,6 +118,8 @@ MultiFxAudioProcessor::MultiFxAudioProcessor()
 MultiFxAudioProcessor::~MultiFxAudioProcessor() {
     apvts.removeParameterListener("effect", this);
     apvts.removeParameterListener("oversampling", this);
+    apvts.removeParameterListener("in_gain", this);
+    apvts.removeParameterListener("out_gain", this);
     const int maxSlots = getMaxParamSlots();
     for (int k = 0; k < maxSlots; ++k) {
         apvts.removeParameterListener(paramSlotId(k), this);
@@ -147,6 +154,32 @@ juce::AudioProcessorValueTreeState::ParameterLayout MultiFxAudioProcessor::creat
         "Oversampling",
         juce::StringArray{ "1x", "2x", "4x" },
         0));
+
+    auto dbAttrs = juce::AudioParameterFloatAttributes()
+        .withStringFromValueFunction([](float v, int) -> juce::String {
+            char buf[24];
+            std::snprintf(buf, sizeof(buf), "%+.1f dB", v);
+            return juce::String(buf);
+        });
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "in_gain", 1 },
+        "Input Gain",
+        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.5f),
+        -12.0f,
+        dbAttrs));
+
+    params.push_back(std::make_unique<juce::AudioParameterFloat>(
+        juce::ParameterID{ "out_gain", 1 },
+        "Output Gain",
+        juce::NormalisableRange<float>(-24.0f, 24.0f, 0.5f),
+        12.0f,
+        dbAttrs));
+
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{ "gain_link", 1 },
+        "Gain Link",
+        true));
 
     const int maxSlots = getMaxParamSlots();
     for (int k = 0; k < maxSlots; ++k) {
@@ -241,6 +274,44 @@ void MultiFxAudioProcessor::setOversamplingIndex(int osIndex) {
     }
 }
 
+float MultiFxAudioProcessor::getInGainDb() const {
+    return inGainParamRaw ? inGainParamRaw->load(std::memory_order_relaxed) : -12.0f;
+}
+
+float MultiFxAudioProcessor::getOutGainDb() const {
+    return outGainParamRaw ? outGainParamRaw->load(std::memory_order_relaxed) : 12.0f;
+}
+
+bool MultiFxAudioProcessor::isGainLinked() const {
+    return gainLinkParamRaw && gainLinkParamRaw->load(std::memory_order_relaxed) >= 0.5f;
+}
+
+void MultiFxAudioProcessor::setGainLinked(bool linked) {
+    if (auto* p = apvts.getParameter("gain_link")) {
+        p->setValueNotifyingHost(linked ? 1.0f : 0.0f);
+    }
+}
+
+bool MultiFxAudioProcessor::isPedalCalibrated() const {
+    return std::fabs(getInGainDb() - (-12.0f)) < 0.25f
+        && std::fabs(getOutGainDb() - 12.0f) < 0.25f;
+}
+
+void MultiFxAudioProcessor::setPedalCalibration(bool enabled) {
+    const float targetIn = enabled ? -12.0f : 0.0f;
+    const float targetOut = enabled ? 12.0f : 0.0f;
+    isUpdatingLinkedGain.store(true, std::memory_order_release);
+    if (auto* pIn = apvts.getParameter("in_gain")) {
+        pIn->setValueNotifyingHost(pIn->convertTo0to1(targetIn));
+    }
+    if (auto* pOut = apvts.getParameter("out_gain")) {
+        pOut->setValueNotifyingHost(pOut->convertTo0to1(targetOut));
+    }
+    lastInGainDb = targetIn;
+    lastOutGainDb = targetOut;
+    isUpdatingLinkedGain.store(false, std::memory_order_release);
+}
+
 void MultiFxAudioProcessor::parameterChanged(const juce::String& parameterID, float newValue) {
     if (parameterID == "effect") {
         const int count = getNumEffects();
@@ -283,6 +354,36 @@ void MultiFxAudioProcessor::parameterChanged(const juce::String& parameterID, fl
                 rebuildActiveDspLocked(activeEffectIndex.load(std::memory_order_acquire), newOs);
             }
             updateLatencyForOversampling(newOs);
+        }
+        return;
+    }
+
+    if (parameterID == "in_gain") {
+        const float delta = newValue - lastInGainDb;
+        lastInGainDb = newValue;
+        if (isGainLinked() && !isUpdatingLinkedGain.load(std::memory_order_acquire) && std::fabs(delta) > 1e-4f) {
+            isUpdatingLinkedGain.store(true, std::memory_order_release);
+            const float nextOut = std::clamp(lastOutGainDb - delta, -24.0f, 24.0f);
+            lastOutGainDb = nextOut;
+            if (auto* pOut = apvts.getParameter("out_gain")) {
+                pOut->setValueNotifyingHost(pOut->convertTo0to1(nextOut));
+            }
+            isUpdatingLinkedGain.store(false, std::memory_order_release);
+        }
+        return;
+    }
+
+    if (parameterID == "out_gain") {
+        const float delta = newValue - lastOutGainDb;
+        lastOutGainDb = newValue;
+        if (isGainLinked() && !isUpdatingLinkedGain.load(std::memory_order_acquire) && std::fabs(delta) > 1e-4f) {
+            isUpdatingLinkedGain.store(true, std::memory_order_release);
+            const float nextIn = std::clamp(lastInGainDb - delta, -24.0f, 24.0f);
+            lastInGainDb = nextIn;
+            if (auto* pIn = apvts.getParameter("in_gain")) {
+                pIn->setValueNotifyingHost(pIn->convertTo0to1(nextIn));
+            }
+            isUpdatingLinkedGain.store(false, std::memory_order_release);
         }
         return;
     }
@@ -398,6 +499,13 @@ void MultiFxAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
         bypassWetMix.reset(hostSampleRate, 0.005);
         bypassWetMix.setCurrentAndTargetValue(isBypassed() ? 0.0f : 1.0f);
 
+        inGainSmooth.reset(hostSampleRate, 0.005);
+        inGainSmooth.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(getInGainDb()));
+        outGainSmooth.reset(hostSampleRate, 0.005);
+        outGainSmooth.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(getOutGainDb()));
+        lastInGainDb = getInGainDb();
+        lastOutGainDb = getOutGainDb();
+
         activeOsIndex.store(osIdx, std::memory_order_release);
         isPrepared.store(true, std::memory_order_release);
         rebuildActiveDspLocked(effIdx, osIdx);
@@ -502,13 +610,31 @@ void MultiFxAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         wetBuffer.setSize(2, numSamples, false, false, true);
     }
 
-    // Copy input into wetBuffer (stereo)
+    // Copy input into wetBuffer (stereo) and apply smoothed pre-DSP Input Gain
     wetBuffer.copyFrom(0, 0, buffer, 0, 0, numSamples);
     if (numCh >= 2) {
         wetBuffer.copyFrom(1, 0, buffer, 1, 0, numSamples);
     } else {
         wetBuffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
     }
+
+    inGainSmooth.setTargetValue(juce::Decibels::decibelsToGain(getInGainDb()));
+    outGainSmooth.setTargetValue(juce::Decibels::decibelsToGain(getOutGainDb()));
+
+    float blockInPeak = 0.0f;
+    {
+        float* wL = wetBuffer.getWritePointer(0);
+        float* wR = wetBuffer.getWritePointer(1);
+        for (int i = 0; i < numSamples; ++i) {
+            const float g = inGainSmooth.getNextValue();
+            wL[i] *= g;
+            wR[i] *= g;
+            const float ap = std::max(std::fabs(wL[i]), std::fabs(wR[i]));
+            if (ap > blockInPeak) blockInPeak = ap;
+        }
+    }
+    float prevIn = dspInPeak.load(std::memory_order_relaxed);
+    if (blockInPeak > prevIn) dspInPeak.store(blockInPeak, std::memory_order_relaxed);
 
     const int osIdx = activeOsIndex.load(std::memory_order_acquire);
     if (osIdx == 1 && os2x) {
@@ -527,6 +653,22 @@ void MultiFxAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         float* chPtrs[2] = { wetBuffer.getWritePointer(0), wetBuffer.getWritePointer(1) };
         processFaustBlockLocked(chPtrs, 2, numSamples);
     }
+
+    // Apply smoothed post-DSP Output Gain and measure peak
+    float blockOutPeak = 0.0f;
+    {
+        float* wL = wetBuffer.getWritePointer(0);
+        float* wR = wetBuffer.getWritePointer(1);
+        for (int i = 0; i < numSamples; ++i) {
+            const float g = outGainSmooth.getNextValue();
+            wL[i] *= g;
+            wR[i] *= g;
+            const float ap = std::max(std::fabs(wL[i]), std::fabs(wR[i]));
+            if (ap > blockOutPeak) blockOutPeak = ap;
+        }
+    }
+    float prevOut = pluginOutPeak.load(std::memory_order_relaxed);
+    if (blockOutPeak > prevOut) pluginOutPeak.store(blockOutPeak, std::memory_order_relaxed);
 
     // Click-free bypass crossfade
     if (bypassWetMix.isSmoothing()) {
