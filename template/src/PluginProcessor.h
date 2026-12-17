@@ -71,12 +71,12 @@ private:
     void updateLatencyForOversampling(int osIdx);
     void processFaustBlockLocked(float* const* channels, int numCh, int numSamples);
 
-    juce::AudioProcessorValueTreeState apvts;
-
     std::atomic<int> activeEffectIndex { 0 };
     std::atomic<int> activeOsIndex { 0 };
     std::atomic<bool> isSwitchingEffect { false };
     std::atomic<bool> isPrepared { false };
+
+    juce::AudioProcessorValueTreeState apvts;
 
     double hostSampleRate = 44100.0;
     int hostBlockSize = 512;

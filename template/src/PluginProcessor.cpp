@@ -84,12 +84,12 @@ MultiFxAudioProcessor::MultiFxAudioProcessor()
         slotParamRaws[static_cast<size_t>(k)] = apvts.getRawParameterValue(paramSlotId(k));
     }
 
-    // Load initial effect's default parameter values into APVTS
+    // Load initial effect's default parameter values into APVTS without notifying host during construction
     if (!registry.empty()) {
         isSwitchingEffect.store(true, std::memory_order_release);
         for (int k = 0; k < maxSlots; ++k) {
             if (auto* p = apvts.getParameter(paramSlotId(k))) {
-                p->setValueNotifyingHost(savedEffectParams[0][static_cast<size_t>(k)]);
+                p->setValue(savedEffectParams[0][static_cast<size_t>(k)]);
             }
         }
         isSwitchingEffect.store(false, std::memory_order_release);
@@ -278,8 +278,10 @@ void MultiFxAudioProcessor::parameterChanged(const juce::String& parameterID, fl
         const int newOs = std::clamp(static_cast<int>(std::lround(newValue)), 0, 2);
         const int prevOs = activeOsIndex.exchange(newOs, std::memory_order_acq_rel);
         if (newOs != prevOs) {
-            std::lock_guard<std::mutex> lock(dspMutex);
-            rebuildActiveDspLocked(activeEffectIndex.load(std::memory_order_acquire), newOs);
+            {
+                std::lock_guard<std::mutex> lock(dspMutex);
+                rebuildActiveDspLocked(activeEffectIndex.load(std::memory_order_acquire), newOs);
+            }
             updateLatencyForOversampling(newOs);
         }
         return;
@@ -360,44 +362,48 @@ void MultiFxAudioProcessor::applyParamsToFaustLocked(int effectIdx) {
 }
 
 void MultiFxAudioProcessor::updateLatencyForOversampling(int osIdx) {
-    if (!isPrepared.load(std::memory_order_acquire)) {
-        setLatencySamples(0);
-        return;
+    int newLatency = 0;
+    if (isPrepared.load(std::memory_order_acquire)) {
+        if (osIdx == 1 && os2x) {
+            newLatency = juce::roundToInt(os2x->getLatencyInSamples());
+        } else if (osIdx == 2 && os4x) {
+            newLatency = juce::roundToInt(os4x->getLatencyInSamples());
+        }
     }
-    if (osIdx == 1 && os2x) {
-        setLatencySamples(juce::roundToInt(os2x->getLatencyInSamples()));
-    } else if (osIdx == 2 && os4x) {
-        setLatencySamples(juce::roundToInt(os4x->getLatencyInSamples()));
-    } else {
-        setLatencySamples(0);
+    if (newLatency != getLatencySamples()) {
+        setLatencySamples(newLatency);
     }
 }
 
 void MultiFxAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
-    std::lock_guard<std::mutex> lock(dspMutex);
-
-    hostSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
-    hostBlockSize = std::max(1, samplesPerBlock);
-
-    os2x->initProcessing(static_cast<size_t>(hostBlockSize));
-    os4x->initProcessing(static_cast<size_t>(hostBlockSize));
-    os2x->reset();
-    os4x->reset();
-
-    const int maxOsBlock = hostBlockSize * 4 + 64;
-    wetBuffer.setSize(2, hostBlockSize, false, true, true);
-    faustInBuffer.setSize(2, maxOsBlock, false, true, true);
-    faustOutBuffer.setSize(2, maxOsBlock, false, true, true);
-
-    bypassWetMix.reset(hostSampleRate, 0.005);
-    bypassWetMix.setCurrentAndTargetValue(isBypassed() ? 0.0f : 1.0f);
-
     const int effIdx = activeEffectIndex.load(std::memory_order_acquire);
     const int osIdx = getOversamplingIndex();
-    activeOsIndex.store(osIdx, std::memory_order_release);
 
-    isPrepared.store(true, std::memory_order_release);
-    rebuildActiveDspLocked(effIdx, osIdx);
+    {
+        std::lock_guard<std::mutex> lock(dspMutex);
+
+        hostSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
+        hostBlockSize = std::max(1, samplesPerBlock);
+
+        os2x->initProcessing(static_cast<size_t>(hostBlockSize));
+        os4x->initProcessing(static_cast<size_t>(hostBlockSize));
+        os2x->reset();
+        os4x->reset();
+
+        const int maxOsBlock = hostBlockSize * 4 + 64;
+        wetBuffer.setSize(2, hostBlockSize, false, true, true);
+        faustInBuffer.setSize(2, maxOsBlock, false, true, true);
+        faustOutBuffer.setSize(2, maxOsBlock, false, true, true);
+
+        bypassWetMix.reset(hostSampleRate, 0.005);
+        bypassWetMix.setCurrentAndTargetValue(isBypassed() ? 0.0f : 1.0f);
+
+        activeOsIndex.store(osIdx, std::memory_order_release);
+        isPrepared.store(true, std::memory_order_release);
+        rebuildActiveDspLocked(effIdx, osIdx);
+    }
+
+    // Notify host of latency changes only AFTER releasing dspMutex to avoid re-entrancy deadlocks
     updateLatencyForOversampling(osIdx);
 }
 
@@ -592,8 +598,10 @@ void MultiFxAudioProcessor::setStateInformation(const void* data, int sizeInByte
         const int osIdx = getOversamplingIndex();
         activeEffectIndex.store(std::clamp(effIdx, 0, std::max(0, getNumEffects() - 1)), std::memory_order_release);
         activeOsIndex.store(osIdx, std::memory_order_release);
-        std::lock_guard<std::mutex> lock(dspMutex);
-        rebuildActiveDspLocked(activeEffectIndex.load(), osIdx);
+        {
+            std::lock_guard<std::mutex> lock(dspMutex);
+            rebuildActiveDspLocked(activeEffectIndex.load(), osIdx);
+        }
         updateLatencyForOversampling(osIdx);
     }
 }
