@@ -14,3 +14,6 @@ faust2zd22vst3 = "faust2zd22vst3.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["faust2zd22vst3*"]
+
+[tool.setuptools.package-data]
+"faust2zd22vst3" = ["../include/*.lib", "../template/**/*"]
