@@ -1,37 +1,67 @@
 # faust2zd22vst
 
-Standalone CLI tool (`faust2zd22vst3`) that compiles a directory of `faust2zd2`-formatted Faust `.dsp` effects (`<input_dir>/<name>/<name>.dsp`) into a single native multi-effect **VST3** plugin using **Faust**, **Python**, **CMake**, and **JUCE (C++17)**.
+`faust2zd22vst` compiles a folder of `faust2zd2` Faust effects into one native VST3 plugin. It uses Faust, Python, CMake, and JUCE (C++17).
 
-Used to build [**HvervEffects**](https://github.com/nealstewart/hverv_effects) from [nealstewart/faust2zd2](https://github.com/nealstewart/faust2zd2).
+The [**HvervEffects**](https://github.com/nealstewart/hverv_effects) project uses this tool to build its 60-effect VST3 plugin.
+
+---
 
 ## Features
 
-- **Automatic Discovery & Metadata Extraction:** Globs `<input_dir>/*/*.dsp` and extracts `zd2_*` properties (`zd2_display`, `zd2_filename`, `zd2_badge`, `zd2_dspload`, `zd2_id`, `zd2_footswitch`), standard `declare` fields (`name`, `description`, `credits`, `author`, `version`), and `hslider` tags (`[values:...]`, `[unit:...]`, `[tooltip:...]`, `[time_sync:...]`, `[lfo_sync:...]`, `[curve:stock_vol]`, ranges, defaults).
-- **Include Shadowing:** Bundles `include/pedal_config.lib` (`PD_BUF_SCALE = 8`) ahead of `<input_dir>` when invoking `faust` so oversampled desktop builds have 8x delay headroom without modifying hardware builds.
-- **Persistent Build Cache:** Content-hashes `.dsp`, `.lib`, and `.h` files and caches JUCE 8 in `.build-cache/` so unchanged effects aren't recompiled on subsequent runs.
-- **DAW Integration:** Exposes host-automatable `Effect`, `Bypass`, `Oversampling` (`1x / 2x / 4x` with PDC latency reporting), `Input Gain`, `Output Gain`, `Gain Link`, and `Param 1..N`.
-- **Flat-Vector Pedal UI:** Compact `580 × 572 px` non-skeuomorphic pedal UI (blue enclosure, charcoal controls/pills, mint-green LCD), live search & Zoom pedal category browser, linked `IN` / `OUT` `-12/+12 dB` DAW-to-pedal gain staging with live `-18 dBFS` headroom & clip meters, horizontal radio rows for `[values:...]`, 5-column rotary knob grid with tooltips, and `LATCH` / `UNLATCH` + `ENGAGED` LED footswitch bar for `zd2_footswitch` effects.
+- **Automatic discovery:** The CLI reads all `<input_dir>/<name>/<name>.dsp` files. It extracts `zd2_*` metadata, standard `declare` fields, and `hslider` tags (`[values:...]`, `[unit:...]`, `[tooltip:...]`, `[time_sync:...]`, `[lfo_sync:...]`, `[curve:stock_vol]`).
+- **Include shadowing:** The CLI puts `include/pedal_config.lib` (`PD_BUF_SCALE = 8`) before `<input_dir>` in the Faust search path. This gives oversampled desktop builds 8x delay buffer space. It does not modify hardware builds.
+- **Persistent cache:** The CLI hashes `.dsp`, `.lib`, and `.h` files and caches JUCE in `.build-cache/`. Unchanged effects do not recompile.
+- **DAW parameters:** The plugin exposes `Effect`, `Bypass`, `Oversampling` (`1x`, `2x`, `4x`), `Input Gain`, `Output Gain`, `Gain Link`, and `Param 1` through `Param N`. The plugin reports oversampling latency to the host for PDC.
+- **Flat-vector pedal UI:** The editor uses a fixed `580 x 572 px` layout with no gradients or textures. It includes a mint-green LCD, a search and category browser, a gain strip with live headroom and clip meters, horizontal radio rows, a 5-column knob grid, and a footswitch bar.
+
+---
+
+## Prerequisites
+
+Install these tools before you run the CLI:
+1. Python 3.11 or newer.
+2. Faust (`faust` on `PATH`, or pass `--faust`).
+3. CMake 3.22 or newer and a C++17 compiler (MSVC on Windows, Clang on macOS or Linux).
+4. Optional: Pixi (`pixi install` installs Python, CMake, Ninja, and Clang).
+
+---
 
 ## Usage
+
+Run the CLI from the repository root:
 
 ```bash
 python -m faust2zd22vst3 <input_dir> <output_dir> [options]
 ```
 
-Example:
+### Example
+
 ```bash
-python -m faust2zd22vst3 ../zoom-faust-fx/effects ./out --name "HvervEffects" --manufacturer "Hverv"
+python -m faust2zd22vst3 ../hverv_effects/effects ./out \
+  -I ../zoom-faust-fx/faust2zd2/lib \
+  --name "HvervEffects" \
+  --manufacturer "Hverv"
 ```
 
-### Options
-- `--name NAME` — Plugin display & `.vst3` bundle name (default: `"Faust MultiFX"`).
-- `--manufacturer NAME` — Plugin manufacturer name (default: `"Faust2ZD2"`).
-- `--version X.Y.Z` — Semantic version (default: `"1.0.0"`).
-- `--install` / `--install-dir DIR` — Copy the built `.vst3` bundle to the system/user VST3 folder.
-- `--osx-arch ARCHS` — macOS architectures (e.g. `"arm64;x86_64"` for Universal Apple Silicon + Intel builds).
-- `--osx-deployment-target VER` — macOS minimum deployment target (default: `"11.0"`).
-- `--cache-dir DIR` — Persistent build & JUCE cache directory (default: `.build-cache/`).
-- `--faust PATH` — Explicit path to the `faust` executable.
-- `-j, --jobs N` — Parallel compilation jobs (default: CPU count).
-- `--only SLUG [SLUG ...]` / `--exclude SLUG [SLUG ...]` — Filter discovered effects.
-- `--clean` — Wipe cached build objects for this plugin name before building.
+---
+
+## CLI Options
+
+| Flag | Description |
+|---|---|
+| `input_dir` | Folder that contains `<name>/<name>.dsp` subfolders and shared `.lib` files. |
+| `output_dir` | Folder where the CLI writes the `.vst3` bundle. |
+| `--name NAME` | Plugin display name and `.vst3` bundle name (default: `"Faust MultiFX"`). |
+| `--manufacturer NAME` | Plugin manufacturer name (default: `"Faust2ZD2"`). |
+| `--version X.Y.Z` | Plugin version number (default: `"1.0.0"`). |
+| `-I DIR`, `--include-dir DIR` | Extra Faust library folder (repeatable). The CLI also reads `FAUST_LIB_PATH`. |
+| `--install` | Copy the compiled `.vst3` bundle to the system or user VST3 folder. |
+| `--install-dir DIR` | Copy the compiled `.vst3` bundle to a custom folder. |
+| `--osx-arch ARCHS` | macOS architectures (for example, `"arm64;x86_64"` for a Universal binary). |
+| `--osx-deployment-target VER` | Minimum macOS version (default: `"11.0"`). |
+| `--cache-dir DIR` | Persistent cache folder for generated C++ files and JUCE (default: `.build-cache/`). |
+| `--faust PATH` | Explicit path to the `faust` executable. |
+| `-j N`, `--jobs N` | Number of parallel compile jobs (default: CPU count). |
+| `--only SLUG [...]` | Build only the listed effect slugs. |
+| `--exclude SLUG [...]` | Skip the listed effect slugs. |
+| `--clean` | Delete cached build files for the selected plugin name before the build starts. |
