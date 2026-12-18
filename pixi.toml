@@ -1,5 +1,5 @@
 [workspace]
-name = "hverv_effects"
+name = "faust2zd22vst"
 channels = ["conda-forge"]
 platforms = ["win-64", "osx-arm64", "osx-64", "linux-64"]
 
@@ -10,6 +10,3 @@ ninja = ">=1.11"
 clang = "*"
 lld = "*"
 llvm-tools = "*"
-
-[tasks]
-build = "python -m faust2zd22vst3 ../zoom-faust-fx/effects ./out --name HvervEffects --manufacturer Hverv"

@@ -3,9 +3,9 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "hverv-effects"
-version = "1.2.0"
-description = "HvervEffects multi-effect VST3 plugin and the faust2zd22vst3 CLI builder for faust2zd2-formatted Faust effects."
+name = "faust2zd22vst"
+version = "1.0.0"
+description = "Standalone CLI tool that compiles a directory of faust2zd2-formatted Faust effects into a single native multi-effect VST3 plugin."
 requires-python = ">=3.11"
 readme = "README.md"
 

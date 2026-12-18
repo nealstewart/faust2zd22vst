@@ -121,13 +121,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--name",
-        default="HvervEffects",
-        help='Plugin display & bundle name (default: "HvervEffects").',
+        default="Faust MultiFX",
+        help='Plugin display & bundle name (default: "Faust MultiFX").',
     )
     p.add_argument(
         "--manufacturer",
-        default="Hverv",
-        help='Plugin manufacturer name (default: "Hverv").',
+        default="Faust2ZD2",
+        help='Plugin manufacturer name (default: "Faust2ZD2").',
     )
     p.add_argument(
         "--version",

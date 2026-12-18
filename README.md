@@ -1,51 +1,37 @@
-# HvervEffects
+# faust2zd22vst
 
-**HvervEffects** is a native multi-effect **VST3** plugin (macOS Universal `arm64` + `x86_64`, Windows x64) packaging the 60-effect [Hverv Zoom MS-70CDR+ Faust collection](https://github.com/nealstewart/faust2zd2) into a single flat-vector stompbox plugin.
+Standalone CLI tool (`faust2zd22vst3`) that compiles a directory of `faust2zd2`-formatted Faust `.dsp` effects (`<input_dir>/<name>/<name>.dsp`) into a single native multi-effect **VST3** plugin using **Faust**, **Python**, **CMake**, and **JUCE (C++17)**.
 
-This repository also contains the **`faust2zd22vst3`** CLI tool, which can take *any* directory of `faust2zd2`-formatted Faust effects (`<input_dir>/<name>/<name>.dsp`) and compile them into a standalone native multi-effect VST3 plugin.
+Used to build [**HvervEffects**](https://github.com/nealstewart/hverv_effects) from [nealstewart/faust2zd2](https://github.com/nealstewart/faust2zd2).
 
-## Download & Install HvervEffects
+## Features
 
-Grab the latest prebuilt `.vst3.zip` from [**GitHub Releases**](https://github.com/nealstewart/hverv_effects/releases):
+- **Automatic Discovery & Metadata Extraction:** Globs `<input_dir>/*/*.dsp` and extracts `zd2_*` properties (`zd2_display`, `zd2_filename`, `zd2_badge`, `zd2_dspload`, `zd2_id`, `zd2_footswitch`), standard `declare` fields (`name`, `description`, `credits`, `author`, `version`), and `hslider` tags (`[values:...]`, `[unit:...]`, `[tooltip:...]`, `[time_sync:...]`, `[lfo_sync:...]`, `[curve:stock_vol]`, ranges, defaults).
+- **Include Shadowing:** Bundles `include/pedal_config.lib` (`PD_BUF_SCALE = 8`) ahead of `<input_dir>` when invoking `faust` so oversampled desktop builds have 8x delay headroom without modifying hardware builds.
+- **Persistent Build Cache:** Content-hashes `.dsp`, `.lib`, and `.h` files and caches JUCE 8 in `.build-cache/` so unchanged effects aren't recompiled on subsequent runs.
+- **DAW Integration:** Exposes host-automatable `Effect`, `Bypass`, `Oversampling` (`1x / 2x / 4x` with PDC latency reporting), `Input Gain`, `Output Gain`, `Gain Link`, and `Param 1..N`.
+- **Flat-Vector Pedal UI:** Compact `580 × 572 px` non-skeuomorphic pedal UI (blue enclosure, charcoal controls/pills, mint-green LCD), live search & Zoom pedal category browser, linked `IN` / `OUT` `-12/+12 dB` DAW-to-pedal gain staging with live `-18 dBFS` headroom & clip meters, horizontal radio rows for `[values:...]`, 5-column rotary knob grid with tooltips, and `LATCH` / `UNLATCH` + `ENGAGED` LED footswitch bar for `zd2_footswitch` effects.
 
-- **Windows (x64):** Unzip `HvervEffects.vst3` into `C:\Program Files\Common Files\VST3\`.
-- **macOS (Universal — Apple Silicon & Intel, macOS 11+):** Unzip `HvervEffects.vst3` into `~/Library/Audio/Plug-Ins/VST3/`. If Gatekeeper flags the downloaded bundle, run:
-  ```bash
-  xattr -cr ~/Library/Audio/Plug-Ins/VST3/HvervEffects.vst3
-  ```
-
-## Plugin Features
-
-- **60 Effects Across 6 Pedal Categories:** `DYNAMICS`, `FILTER`, `MODULATION`, `SFX`, `DELAY`, and `REVERB` — automatically grouped using Zoom's `zd2_id` category table.
-- **Search & Category Browser:** Click `FIND` or the effect counter (`01 / 60`) to filter live by name, badge, filename, category, or description.
-- **DAW-to-Pedal Gain Staging (`IN` / `OUT` + `LINK` + `PEDAL`):** Defaults to `-12 dB` pre-DSP / `+12 dB` post-DSP so hot DAW tracks hit the Faust nonlinear effects at Zoom's `-18 dBFS` pedal bus sweet spot. Includes live `DSP IN` (`SWEET` / `DRIVE` / `HOT!`) and `OUT` (`CLIP!`) meters.
-- **Polyphase Oversampling (`1x / 2x / 4x`):** Built-in `juce::dsp::Oversampling` with automatic PDC latency reporting to the DAW.
-- **Flat-Vector Pedal UI:** Non-skeuomorphic cobalt-blue enclosure, charcoal controls/pills, mint-green LCD, horizontal radio rows for `[values:...]`, compact 5-column rotary knob grid with hover tooltips, and `LATCH` / `UNLATCH` + `ENGAGED` LED footswitch bar for `zd2_footswitch` effects.
-
-## Using the `faust2zd22vst3` CLI
-
-You can use the bundled `faust2zd22vst3` CLI to build HvervEffects locally or compile any other collection of `faust2zd2`-formatted Faust `.dsp` effects into a VST3:
+## Usage
 
 ```bash
-# Build HvervEffects from a local checkout of faust2zd2 (using Pixi):
-pixi run build
-
-# Or build any <input_dir>/<name>/<name>.dsp collection into a custom VST3:
-python -m faust2zd22vst3 <input_dir> <output_dir> --name "MyMultiFX" --manufacturer "MyBrand"
+python -m faust2zd22vst3 <input_dir> <output_dir> [options]
 ```
 
-### How `faust2zd22vst3` Works
-- **Discovery & Metadata:** Globs `<input_dir>/*/*.dsp` and parses `zd2_*` declarations (`zd2_display`, `zd2_filename`, `zd2_badge`, `zd2_dspload`, `zd2_id`, `zd2_footswitch`), standard `declare` fields (`name`, `description`, `credits`, `author`, `version`), and `hslider` tags (`[values:...]`, `[unit:...]`, `[tooltip:...]`, `[time_sync:...]`, `[lfo_sync:...]`, `[curve:stock_vol]`).
-- **Include Shadowing:** Passes `include/pedal_config.lib` (`PD_BUF_SCALE = 8`) ahead of `<input_dir>` when invoking `faust` so oversampled desktop builds have 8x delay headroom without modifying hardware builds.
-- **Persistent Caching:** Content-hashes `.dsp`, `.lib`, and `.h` files and caches JUCE 8 in `.build-cache/` so incremental rebuilds only recompile changed effects.
+Example:
+```bash
+python -m faust2zd22vst3 ../zoom-faust-fx/effects ./out --name "HvervEffects" --manufacturer "Hverv"
+```
 
-### CLI Options
-- `--name NAME` — Plugin display & `.vst3` bundle name (default: `"HvervEffects"`).
-- `--manufacturer NAME` — Plugin manufacturer name (default: `"Hverv"`).
-- `--version X.Y.Z` — Semantic version (default: `"1.2.0"`).
-- `--install` / `--install-dir DIR` — Copy the built `.vst3` bundle to the VST3 install folder.
-- `--osx-arch ARCHS` — macOS architectures (e.g. `"arm64;x86_64"` for Universal builds).
+### Options
+- `--name NAME` — Plugin display & `.vst3` bundle name (default: `"Faust MultiFX"`).
+- `--manufacturer NAME` — Plugin manufacturer name (default: `"Faust2ZD2"`).
+- `--version X.Y.Z` — Semantic version (default: `"1.0.0"`).
+- `--install` / `--install-dir DIR` — Copy the built `.vst3` bundle to the system/user VST3 folder.
+- `--osx-arch ARCHS` — macOS architectures (e.g. `"arm64;x86_64"` for Universal Apple Silicon + Intel builds).
+- `--osx-deployment-target VER` — macOS minimum deployment target (default: `"11.0"`).
 - `--cache-dir DIR` — Persistent build & JUCE cache directory (default: `.build-cache/`).
-- `-j, --jobs N` — Parallel compilation jobs.
-- `--only SLUG [SLUG ...]` / `--exclude SLUG [SLUG ...]` — Filter effects.
+- `--faust PATH` — Explicit path to the `faust` executable.
+- `-j, --jobs N` — Parallel compilation jobs (default: CPU count).
+- `--only SLUG [SLUG ...]` / `--exclude SLUG [SLUG ...]` — Filter discovered effects.
 - `--clean` — Wipe cached build objects for this plugin name before building.
