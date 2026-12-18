@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.22)
 
-set(FAUST2VST3_PLUGIN_NAME "Faust MultiFX" CACHE STRING "VST3 plugin display/product name")
-set(FAUST2VST3_MANUFACTURER "Faust2VST3" CACHE STRING "VST3 manufacturer name")
-set(FAUST2VST3_PLUGIN_VERSION "1.0.0" CACHE STRING "Plugin version")
-set(FAUST2VST3_PLUGIN_CODE "Fmfx" CACHE STRING "4-char VST3 plugin code")
+set(FAUST2VST3_PLUGIN_NAME "HvervEffects" CACHE STRING "VST3 plugin display/product name")
+set(FAUST2VST3_MANUFACTURER "Hverv" CACHE STRING "VST3 manufacturer name")
+set(FAUST2VST3_PLUGIN_VERSION "1.2.0" CACHE STRING "Plugin version")
+set(FAUST2VST3_PLUGIN_CODE "HvFx" CACHE STRING "4-char VST3 plugin code")
 set(FAUST2VST3_GEN_DIR "" CACHE PATH "Directory containing generated Faust C++ sources")
 
 project(FaustMultiFX VERSION ${FAUST2VST3_PLUGIN_VERSION} LANGUAGES C CXX)

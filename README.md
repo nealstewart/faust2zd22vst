@@ -1,33 +1,51 @@
-# faust2vst3
+# HvervEffects
 
-Standalone CLI tool that compiles a directory of `faust2zd2`-formatted Faust `.dsp` effects (`<input_dir>/<name>/<name>.dsp`) into a single native multi-effect **VST3** plugin using **Faust**, **Python**, **CMake**, and **JUCE (C++17)**.
+**HvervEffects** is a native multi-effect **VST3** plugin (macOS Universal `arm64` + `x86_64`, Windows x64) packaging the 60-effect [Hverv Zoom MS-70CDR+ Faust collection](https://github.com/nealstewart/faust2zd2) into a single flat-vector stompbox plugin.
 
-## Features
+This repository also contains the **`faust2zd22vst3`** CLI tool, which can take *any* directory of `faust2zd2`-formatted Faust effects (`<input_dir>/<name>/<name>.dsp`) and compile them into a standalone native multi-effect VST3 plugin.
 
-- **Automatic Discovery & Metadata Extraction**: Globs `<input_dir>/*/*.dsp` and extracts `zd2_*` properties (`zd2_display`, `zd2_filename`, `zd2_badge`, `zd2_dspload`, `zd2_footswitch`), standard `declare` fields (`name`, `description`, `credits`, `author`, `version`), and `hslider` tags (`[values:...]`, `[unit:...]`, `[tooltip:...]`, `[time_sync:...]`, `[lfo_sync:...]`, `[curve:stock_vol]`, ranges, and defaults).
-- **Include Shadowing**: Bundles `include/pedal_config.lib` (`PD_BUF_SCALE = 8`) ahead of `<input_dir>` when invoking `faust` so oversampled desktop builds never overflow delay buffers while leaving hardware builds untouched.
-- **Persistent Build Cache**: Hashes each `.dsp` + shared `.lib` files so unchanged effects and JUCE aren't recompiled on subsequent runs.
-- **Host Integration**: Exposes host-automatable `Effect`, `Bypass`, `Oversampling` (`1x / 2x / 4x`), and `Param 1..N` parameters, with polyphase IIR oversampling and PDC latency reporting.
-- **Flat-Vector Pedal UI**: Non-skeuomorphic cobalt-blue enclosure, charcoal controls/pills, mint-green LCD, horizontal radio rows for `[values:...]`, 2-column flat rotary knob grid with tooltips and value/unit pills, and `LATCH` / `UNLATCH` + `ENGAGED` footswitch bar for `zd2_footswitch` effects.
+## Download & Install HvervEffects
 
-## Usage
+Grab the latest prebuilt `.vst3.zip` from [**GitHub Releases**](https://github.com/nealstewart/hverv_effects/releases):
+
+- **Windows (x64):** Unzip `HvervEffects.vst3` into `C:\Program Files\Common Files\VST3\`.
+- **macOS (Universal — Apple Silicon & Intel, macOS 11+):** Unzip `HvervEffects.vst3` into `~/Library/Audio/Plug-Ins/VST3/`. If Gatekeeper flags the downloaded bundle, run:
+  ```bash
+  xattr -cr ~/Library/Audio/Plug-Ins/VST3/HvervEffects.vst3
+  ```
+
+## Plugin Features
+
+- **60 Effects Across 6 Pedal Categories:** `DYNAMICS`, `FILTER`, `MODULATION`, `SFX`, `DELAY`, and `REVERB` — automatically grouped using Zoom's `zd2_id` category table.
+- **Search & Category Browser:** Click `FIND` or the effect counter (`01 / 60`) to filter live by name, badge, filename, category, or description.
+- **DAW-to-Pedal Gain Staging (`IN` / `OUT` + `LINK` + `PEDAL`):** Defaults to `-12 dB` pre-DSP / `+12 dB` post-DSP so hot DAW tracks hit the Faust nonlinear effects at Zoom's `-18 dBFS` pedal bus sweet spot. Includes live `DSP IN` (`SWEET` / `DRIVE` / `HOT!`) and `OUT` (`CLIP!`) meters.
+- **Polyphase Oversampling (`1x / 2x / 4x`):** Built-in `juce::dsp::Oversampling` with automatic PDC latency reporting to the DAW.
+- **Flat-Vector Pedal UI:** Non-skeuomorphic cobalt-blue enclosure, charcoal controls/pills, mint-green LCD, horizontal radio rows for `[values:...]`, compact 5-column rotary knob grid with hover tooltips, and `LATCH` / `UNLATCH` + `ENGAGED` LED footswitch bar for `zd2_footswitch` effects.
+
+## Using the `faust2zd22vst3` CLI
+
+You can use the bundled `faust2zd22vst3` CLI to build HvervEffects locally or compile any other collection of `faust2zd2`-formatted Faust `.dsp` effects into a VST3:
 
 ```bash
-# Using the bundled Pixi environment (CMake + Ninja + Clang + Python):
-pixi run python -m faust2vst3 ../zoom-faust-fx/effects ./out --name "Zoom Faust FX"
+# Build HvervEffects from a local checkout of faust2zd2 (using Pixi):
+pixi run build
 
-# Or with any Python 3.11+ environment (if CMake + C++17 compiler are installed):
-python -m faust2vst3 <input_dir> <output_dir> [options]
+# Or build any <input_dir>/<name>/<name>.dsp collection into a custom VST3:
+python -m faust2zd22vst3 <input_dir> <output_dir> --name "MyMultiFX" --manufacturer "MyBrand"
 ```
 
-### Options
+### How `faust2zd22vst3` Works
+- **Discovery & Metadata:** Globs `<input_dir>/*/*.dsp` and parses `zd2_*` declarations (`zd2_display`, `zd2_filename`, `zd2_badge`, `zd2_dspload`, `zd2_id`, `zd2_footswitch`), standard `declare` fields (`name`, `description`, `credits`, `author`, `version`), and `hslider` tags (`[values:...]`, `[unit:...]`, `[tooltip:...]`, `[time_sync:...]`, `[lfo_sync:...]`, `[curve:stock_vol]`).
+- **Include Shadowing:** Passes `include/pedal_config.lib` (`PD_BUF_SCALE = 8`) ahead of `<input_dir>` when invoking `faust` so oversampled desktop builds have 8x delay headroom without modifying hardware builds.
+- **Persistent Caching:** Content-hashes `.dsp`, `.lib`, and `.h` files and caches JUCE 8 in `.build-cache/` so incremental rebuilds only recompile changed effects.
 
-- `--name NAME` — Plugin display & `.vst3` bundle name (default: `"Faust MultiFX"`).
-- `--manufacturer NAME` — Manufacturer name (default: `"Faust2VST3"`).
-- `--version X.Y.Z` — Semantic plugin version (default: `"1.0.0"`).
-- `--install` — Copy the compiled `.vst3` bundle into the system/user VST3 directory.
-- `--install-dir DIR` — Copy the compiled `.vst3` bundle into a custom directory.
+### CLI Options
+- `--name NAME` — Plugin display & `.vst3` bundle name (default: `"HvervEffects"`).
+- `--manufacturer NAME` — Plugin manufacturer name (default: `"Hverv"`).
+- `--version X.Y.Z` — Semantic version (default: `"1.2.0"`).
+- `--install` / `--install-dir DIR` — Copy the built `.vst3` bundle to the VST3 install folder.
+- `--osx-arch ARCHS` — macOS architectures (e.g. `"arm64;x86_64"` for Universal builds).
 - `--cache-dir DIR` — Persistent build & JUCE cache directory (default: `.build-cache/`).
-- `-j, --jobs N` — Parallel compilation jobs (default: CPU count).
-- `--only SLUG [SLUG ...]` — Build only specific effect slugs.
+- `-j, --jobs N` — Parallel compilation jobs.
+- `--only SLUG [SLUG ...]` / `--exclude SLUG [SLUG ...]` — Filter effects.
 - `--clean` — Wipe cached build objects for this plugin name before building.

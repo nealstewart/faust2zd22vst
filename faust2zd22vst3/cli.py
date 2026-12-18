@@ -103,7 +103,7 @@ def _find_built_vst3(build_dir: Path, product_name: str) -> Path:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        prog="faust2vst3",
+        prog="faust2zd22vst3",
         description=(
             "Compile a directory of faust2zd2-formatted Faust effects "
             "(<input_dir>/<name>/<name>.dsp) into a single native multi-effect VST3 plugin."
@@ -121,13 +121,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--name",
-        default="Faust MultiFX",
-        help='Plugin display & bundle name (default: "Faust MultiFX").',
+        default="HvervEffects",
+        help='Plugin display & bundle name (default: "HvervEffects").',
     )
     p.add_argument(
         "--manufacturer",
-        default="Faust2VST3",
-        help='Plugin manufacturer name (default: "Faust2VST3").',
+        default="Hverv",
+        help='Plugin manufacturer name (default: "Hverv").',
     )
     p.add_argument(
         "--version",
@@ -215,11 +215,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     cmake_build_dir = build_root / "build"
 
     if args.clean and build_root.is_dir():
-        print(f"[faust2vst3] Cleaning build cache: {build_root}", flush=True)
+        print(f"[faust2zd22vst3] Cleaning build cache: {build_root}", flush=True)
         shutil.rmtree(build_root)
 
     # 1. Discover effects
-    print(f"[faust2vst3] Scanning {input_dir} for <name>/<name>.dsp effects...", flush=True)
+    print(f"[faust2zd22vst3] Scanning {input_dir} for <name>/<name>.dsp effects...", flush=True)
     effects = discover_effects(input_dir)
     if args.only:
         want = {s.lower() for s in args.only}
@@ -229,19 +229,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         effects = [e for e in effects if e.slug.lower() not in skip]
 
     if not effects:
-        print("[faust2vst3] ERROR: No matching <name>/<name>.dsp files found.", file=sys.stderr)
+        print("[faust2zd22vst3] ERROR: No matching <name>/<name>.dsp files found.", file=sys.stderr)
         return 1
 
     print(
-        f"[faust2vst3] Discovered {len(effects)} effect(s) "
+        f"[faust2zd22vst3] Discovered {len(effects)} effect(s) "
         f"(max params: {max(len(e.params) for e in effects)}).",
         flush=True,
     )
 
     # 2. Detect toolchain
     tc = detect_toolchain(args.faust)
-    print(f"[faust2vst3] Faust: {tc.faust}", flush=True)
-    print(f"[faust2vst3] CMake: {tc.cmake} (generator: {tc.cmake_generator or 'default'})", flush=True)
+    print(f"[faust2zd22vst3] Faust: {tc.faust}", flush=True)
+    print(f"[faust2zd22vst3] CMake: {tc.cmake} (generator: {tc.cmake_generator or 'default'})", flush=True)
 
     # 3. Transpile Faust DSPs -> C++ with include shadowing and caching
     vst_include_dir = REPO_ROOT / "include"
@@ -257,7 +257,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     rebuilt_count = sum(1 for r in transpile_results if r.rebuilt)
     cached_count = len(transpile_results) - rebuilt_count
     print(
-        f"[faust2vst3] Faust transpilation complete in {time.monotonic() - t_faust:.1f}s "
+        f"[faust2zd22vst3] Faust transpilation complete in {time.monotonic() - t_faust:.1f}s "
         f"({rebuilt_count} compiled, {cached_count} cached).",
         flush=True,
     )
@@ -270,7 +270,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         plugin_name=plugin_name,
     )
     print(
-        f"[faust2vst3] Generated EffectRegistry for {len(effects)} effects "
+        f"[faust2zd22vst3] Generated EffectRegistry for {len(effects)} effects "
         f"({max_params} host-automatable Param slots).",
         flush=True,
     )
@@ -305,7 +305,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.osx_deployment_target:
             cfg_cmd.append(f"-DCMAKE_OSX_DEPLOYMENT_TARGET={args.osx_deployment_target}")
 
-    print("[faust2vst3] Configuring CMake + JUCE...", flush=True)
+    print("[faust2zd22vst3] Configuring CMake + JUCE...", flush=True)
     subprocess.run(cfg_cmd, env=tc.env, check=True)
 
     # 6. Build VST3 target in parallel
@@ -320,20 +320,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--parallel",
         str(max(1, args.jobs)),
     ]
-    print(f"[faust2vst3] Compiling native VST3 ({args.jobs} parallel jobs)...", flush=True)
+    print(f"[faust2zd22vst3] Compiling native VST3 ({args.jobs} parallel jobs)...", flush=True)
     t_build = time.monotonic()
     subprocess.run(build_cmd, env=tc.env, check=True)
-    print(f"[faust2vst3] Native build finished in {time.monotonic() - t_build:.1f}s.", flush=True)
+    print(f"[faust2zd22vst3] Native build finished in {time.monotonic() - t_build:.1f}s.", flush=True)
 
     # 7. Copy .vst3 bundle to output_dir (and optionally install)
     built_vst3 = _find_built_vst3(cmake_build_dir, plugin_name)
     out_vst3 = _copy_vst3_bundle(built_vst3, output_dir)
-    print(f"[faust2vst3] Wrote VST3 bundle: {out_vst3}", flush=True)
+    print(f"[faust2zd22vst3] Wrote VST3 bundle: {out_vst3}", flush=True)
 
     if args.install or args.install_dir:
         install_dir = (args.install_dir or _default_system_vst3_dir()).resolve()
         installed = _copy_vst3_bundle(built_vst3, install_dir)
-        print(f"[faust2vst3] Installed VST3 bundle: {installed}", flush=True)
+        print(f"[faust2zd22vst3] Installed VST3 bundle: {installed}", flush=True)
 
-    print(f"[faust2vst3] Done in {time.monotonic() - t0:.1f}s.", flush=True)
+    print(f"[faust2zd22vst3] Done in {time.monotonic() - t0:.1f}s.", flush=True)
     return 0

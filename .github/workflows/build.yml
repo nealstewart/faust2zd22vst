@@ -1,4 +1,4 @@
-name: Build VST3 (macOS Universal & Windows x64)
+name: Build HvervEffects VST3 (macOS Universal & Windows x64)
 
 on:
   push:
@@ -22,10 +22,14 @@ on:
         description: "Output VST3 plugin name"
         required: true
         default: "HvervEffects"
+      manufacturer:
+        description: "Plugin manufacturer name"
+        required: false
+        default: "Hverv"
       version:
         description: "Plugin semantic version"
         required: false
-        default: "1.0.0"
+        default: "1.2.0"
 
 jobs:
   build:
@@ -41,7 +45,7 @@ jobs:
     runs-on: ${{ matrix.os }}
 
     steps:
-      - name: Checkout faust2vst3
+      - name: Checkout hverv_effects
         uses: actions/checkout@v4
 
       - name: Checkout effects repository
@@ -80,11 +84,13 @@ jobs:
         if: runner.os == 'macOS'
         env:
           PLUGIN_NAME: ${{ inputs.plugin_name || 'HvervEffects' }}
-          PLUGIN_VERSION: ${{ inputs.version || '1.0.0' }}
+          MANUFACTURER: ${{ inputs.manufacturer || 'Hverv' }}
+          PLUGIN_VERSION: ${{ inputs.version || '1.2.0' }}
           EFFECTS_SUBDIR: ${{ inputs.effects_subdir || 'effects' }}
         run: |
-          python3 -u -m faust2vst3 "effects-repo/${EFFECTS_SUBDIR}" "./out" \
+          python3 -u -m faust2zd22vst3 "effects-repo/${EFFECTS_SUBDIR}" "./out" \
             --name "${PLUGIN_NAME}" \
+            --manufacturer "${MANUFACTURER}" \
             --version "${PLUGIN_VERSION}" \
             --osx-arch "arm64;x86_64" \
             --osx-deployment-target "11.0"
@@ -96,11 +102,13 @@ jobs:
         shell: pwsh
         env:
           PLUGIN_NAME: ${{ inputs.plugin_name || 'HvervEffects' }}
-          PLUGIN_VERSION: ${{ inputs.version || '1.0.0' }}
+          MANUFACTURER: ${{ inputs.manufacturer || 'Hverv' }}
+          PLUGIN_VERSION: ${{ inputs.version || '1.2.0' }}
           EFFECTS_SUBDIR: ${{ inputs.effects_subdir || 'effects' }}
         run: |
-          python -u -m faust2vst3 "effects-repo\$env:EFFECTS_SUBDIR" ".\out" `
+          python -u -m faust2zd22vst3 "effects-repo\$env:EFFECTS_SUBDIR" ".\out" `
             --name "$env:PLUGIN_NAME" `
+            --manufacturer "$env:MANUFACTURER" `
             --version "$env:PLUGIN_VERSION"
           Compress-Archive -Path ".\out\$env:PLUGIN_NAME.vst3" -DestinationPath ".\out\$env:PLUGIN_NAME-Windows-x64.vst3.zip" -Force
 
