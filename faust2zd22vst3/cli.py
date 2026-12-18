@@ -157,6 +157,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Persistent build cache directory (default: <repo>/.build-cache).",
     )
     p.add_argument(
+        "-I",
+        "--include-dir",
+        action="append",
+        type=Path,
+        default=[],
+        help="Additional Faust library search directory (repeatable, e.g. path to faust2zd2 pedal.lib). Also honors FAUST_LIB_PATH.",
+    )
+    p.add_argument(
         "--faust",
         default=None,
         help="Explicit path to the `faust` compiler executable.",
@@ -245,6 +253,20 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     # 3. Transpile Faust DSPs -> C++ with include shadowing and caching
     vst_include_dir = REPO_ROOT / "include"
+    extra_include_dirs: List[Path] = []
+    env_lib_path = os.environ.get("FAUST_LIB_PATH", "")
+    for entry in env_lib_path.split(os.pathsep):
+        if entry.strip():
+            p = Path(entry.strip()).resolve()
+            if p.is_dir() and p not in extra_include_dirs:
+                extra_include_dirs.append(p)
+    for d in args.include_dir:
+        p = d.resolve()
+        if not p.is_dir():
+            raise FileNotFoundError(f"Include directory does not exist: {p}")
+        if p not in extra_include_dirs:
+            extra_include_dirs.append(p)
+
     t_faust = time.monotonic()
     transpile_results = transpile_all_effects(
         effects=effects,
@@ -252,6 +274,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         input_dir=input_dir,
         vst_include_dir=vst_include_dir,
         gen_dir=gen_dir,
+        extra_include_dirs=extra_include_dirs,
         jobs=args.jobs,
     )
     rebuilt_count = sum(1 for r in transpile_results if r.rebuilt)

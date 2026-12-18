@@ -28,9 +28,9 @@ def _hash_bytes(parts: List[bytes]) -> str:
     return h.hexdigest()
 
 
-def _shared_lib_hash(input_dir: Path, vst_include_dir: Path) -> str:
+def _shared_lib_hash(search_dirs: List[Path]) -> str:
     parts: List[bytes] = []
-    for base in (vst_include_dir, input_dir):
+    for base in search_dirs:
         if not base.is_dir():
             continue
         for lib in sorted(base.glob("*.lib")):
@@ -77,6 +77,7 @@ def _transpile_one(
     effect: EffectSpec,
     faust_exe: Path,
     input_dir: Path,
+    extra_include_dirs: List[Path],
     vst_include_dir: Path,
     out_dir: Path,
     shared_hash: str,
@@ -99,21 +100,27 @@ def _transpile_one(
         return TranspileResult(effect=effect, cpp_path=cpp_path, rebuilt=False), content_hash
 
     # IMPORTANT: Faust searches `-I` directories in LIFO order (last `-I` wins).
-    # Passing `-I <input_dir> -I <dsp_dir> -I <vst_include_dir>` places the VST
-    # include directory (with `pedal_config.lib` -> `PD_BUF_SCALE = 8`) ahead of
-    # `<input_dir>` in Faust's search path.
-    cmd = [
-        str(faust_exe),
-        "-lang",
-        "cpp",
-        "-cn",
-        effect.cpp_class,
+    # Order (lowest -> highest priority):
+    #   extra_include_dirs (e.g. faust2zd2 pedal.lib) -> input_dir -> dsp_dir -> vst_include_dir (PD_BUF_SCALE = 8)
+    inc_flags: List[str] = []
+    for d in extra_include_dirs:
+        if d.is_dir():
+            inc_flags.extend(["-I", str(d)])
+    inc_flags.extend([
         "-I",
         str(input_dir),
         "-I",
         str(effect.dsp_path.parent),
         "-I",
         str(vst_include_dir),
+    ])
+    cmd = [
+        str(faust_exe),
+        "-lang",
+        "cpp",
+        "-cn",
+        effect.cpp_class,
+        *inc_flags,
         str(effect.dsp_path),
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
@@ -197,6 +204,7 @@ def transpile_all_effects(
     input_dir: Path,
     vst_include_dir: Path,
     gen_dir: Path,
+    extra_include_dirs: List[Path] | None = None,
     jobs: int = 4,
 ) -> List[TranspileResult]:
     """Transpile all discovered `.dsp` files to C++ in parallel with hash caching."""
@@ -209,7 +217,8 @@ def transpile_all_effects(
         except Exception:
             cached_hashes = {}
 
-    shared_hash = _shared_lib_hash(input_dir, vst_include_dir)
+    extra_incs = list(extra_include_dirs or [])
+    shared_hash = _shared_lib_hash([vst_include_dir, input_dir, *extra_incs])
     results: List[TranspileResult] = []
     new_hashes: Dict[str, str] = {}
 
@@ -220,6 +229,7 @@ def transpile_all_effects(
                 eff,
                 faust_exe,
                 input_dir,
+                extra_incs,
                 vst_include_dir,
                 gen_dir,
                 shared_hash,
