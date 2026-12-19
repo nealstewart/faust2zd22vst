@@ -5,6 +5,7 @@
 #include "PedalLookAndFeel.h"
 #include "PluginProcessor.h"
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -22,6 +23,7 @@ public:
     void resized() override;
     void paint(juce::Graphics& g) override;
     void syncFromParam();
+    int numOptions() const { return static_cast<int>(meta.values.size()); }
 
 private:
     juce::AudioProcessorValueTreeState& apvts;
@@ -30,6 +32,7 @@ private:
     juce::Label nameLabel;
     std::vector<std::unique_ptr<juce::TextButton>> buttons;
     std::atomic<float>* rawParam = nullptr;
+    int lastActiveIdx = -1;
 };
 
 class KnobTileControl : public juce::Component {
@@ -62,6 +65,7 @@ public:
 
 private:
     MultiFxAudioProcessor& processor;
+    juce::Label titleLabel;
     juce::Label inLabel;
     juce::Label outLabel;
     juce::Slider inSlider;
@@ -78,6 +82,10 @@ private:
     float smoothedOutDb = -60.0f;
     int hotInHoldTicks = 0;
     int clipOutHoldTicks = 0;
+    float lastShownInVal = -999.0f;
+    float lastShownOutVal = -999.0f;
+    bool lastLinkState = false;
+    bool lastPedalState = false;
 
     juce::Rectangle<int> inMeterBounds;
     juce::Rectangle<int> outMeterBounds;
@@ -99,16 +107,50 @@ private:
     bool pressed = false;
 };
 
-class EffectBrowserOverlay : public juce::Component,
-                             private juce::TextEditor::Listener {
+class ChainStrip : public juce::Component,
+                   public juce::DragAndDropTarget,
+                   public juce::SettableTooltipClient {
 public:
-    EffectBrowserOverlay(MultiFxAudioProcessor& proc,
-                         std::function<void(int)> onSelectEffect,
-                         std::function<void()> onClose);
-    ~EffectBrowserOverlay() override;
+    ChainStrip(MultiFxAudioProcessor& proc, std::function<void()> onRequestOpenLibrary);
 
-    void openAndFocus();
+    void paint(juce::Graphics& g) override;
+    void mouseDown(const juce::MouseEvent& e) override;
+    void mouseDrag(const juce::MouseEvent& e) override;
+    void mouseUp(const juce::MouseEvent& e) override;
+    void mouseMove(const juce::MouseEvent& e) override;
+    void mouseExit(const juce::MouseEvent&) override;
+
+    // DragAndDropTarget
+    bool isInterestedInDragSource(const SourceDetails& dragSourceDetails) override;
+    void itemDragEnter(const SourceDetails& dragSourceDetails) override;
+    void itemDragMove(const SourceDetails& dragSourceDetails) override;
+    void itemDragExit(const SourceDetails& dragSourceDetails) override;
+    void itemDropped(const SourceDetails& dragSourceDetails) override;
+
+private:
+    juce::Rectangle<int> slotBounds(int slotIdx) const;
+    juce::Rectangle<int> ledHitBounds(const juce::Rectangle<int>& card) const;
+    juce::Rectangle<int> clearHitBounds(const juce::Rectangle<int>& card) const;
+    int slotAtPoint(juce::Point<int> pt) const;
+
+    MultiFxAudioProcessor& processor;
+    std::function<void()> onRequestOpenLibrary;
+
+    int hoveredSlot = -1;
+    int dragTargetSlot = -1;
+    int mouseDownSlot = -1;
+    bool dragStarted = false;
+};
+
+class EffectLibraryPanel : public juce::Component,
+                           private juce::TextEditor::Listener {
+public:
+    EffectLibraryPanel(MultiFxAudioProcessor& proc,
+                       std::function<void(int)> onLoadIntoFocused);
+    ~EffectLibraryPanel() override;
+
     void refreshSelection();
+    void focusSearch();
 
     void paint(juce::Graphics& g) override;
     void resized() override;
@@ -120,13 +162,16 @@ private:
         juce::String headerText;
     };
 
-    class ListCanvas : public juce::Component {
+    class ListCanvas : public juce::Component,
+                       public juce::SettableTooltipClient {
     public:
-        ListCanvas(EffectBrowserOverlay& owner);
+        explicit ListCanvas(EffectLibraryPanel& owner);
         void paint(juce::Graphics& g) override;
         void mouseMove(const juce::MouseEvent& e) override;
         void mouseExit(const juce::MouseEvent&) override;
-        void mouseUp(const juce::MouseEvent& e) override;
+        void mouseDown(const juce::MouseEvent& e) override;
+        void mouseDrag(const juce::MouseEvent& e) override;
+        void mouseDoubleClick(const juce::MouseEvent& e) override;
 
         int rowAtY(int y) const;
         int rowTopY(int idx) const;
@@ -137,7 +182,9 @@ private:
         int hoveredRow = -1;
 
     private:
-        EffectBrowserOverlay& owner;
+        EffectLibraryPanel& owner;
+        int mouseDownRow = -1;
+        bool dragStarted = false;
     };
 
     void textEditorTextChanged(juce::TextEditor&) override;
@@ -148,14 +195,13 @@ private:
     void updateCategoryButtonStates();
 
     MultiFxAudioProcessor& processor;
-    std::function<void(int)> onSelect;
-    std::function<void()> onClose;
+    std::function<void(int)> onLoad;
 
+    juce::Label headerLabel;
     juce::TextEditor searchBox;
     juce::TextButton clearBtn { "X" };
-    juce::TextButton closeBtn { "CLOSE" };
 
-    std::vector<std::string> categories; // "ALL", then pedal categories in order
+    std::vector<std::string> categories;
     std::string selectedCategory = "ALL";
     std::vector<std::unique_ptr<juce::TextButton>> categoryButtons;
 
@@ -164,8 +210,17 @@ private:
 };
 
 class MultiFxAudioProcessorEditor : public juce::AudioProcessorEditor,
+                                    public juce::DragAndDropContainer,
                                     private juce::Timer {
 public:
+    static constexpr int kMainColumnWidth = 648;
+    static constexpr int kLibraryWidth = 256;
+    static constexpr int kOuterPad = 13;
+    static constexpr int kColumnGap = 10;
+    static constexpr int kCollapsedWidth = kOuterPad * 2 + kMainColumnWidth; // 674
+    static constexpr int kExpandedWidth = kCollapsedWidth + kColumnGap + kLibraryWidth; // 940
+    static constexpr int kWindowHeight = 530;
+
     explicit MultiFxAudioProcessorEditor(MultiFxAudioProcessor& processor);
     ~MultiFxAudioProcessorEditor() override;
 
@@ -174,44 +229,51 @@ public:
 
 private:
     void timerCallback() override;
-    void rebuildControlsForEffect(int effectIdx);
+    void rebuildControlsForFocusedSlot();
     void updateHeaderStates();
-    void toggleBrowser(bool show);
+    void setLibraryVisible(bool open);
 
     MultiFxAudioProcessor& processor;
     PedalLookAndFeel lookAndFeel;
     juce::TooltipWindow tooltipWindow { this, 350 };
 
-    // Header controls
-    juce::TextButton prevBtn { "<" };
-    juce::TextButton nextBtn { ">" };
-    juce::TextButton effectMenuBtn;
-    juce::TextButton searchBtn { "FIND" };
-
+    // Global header controls (right side of main column)
     juce::TextButton osBtn1x { "1x" };
     juce::TextButton osBtn2x { "2x" };
     juce::TextButton osBtn4x { "4x" };
+    juce::TextButton masterBypassBtn { "CHAIN ON" };
+    juce::TextButton libraryToggleBtn { "LIBRARY <" };
 
-    // Gain-staging strip with live DSP headroom & clip cues
+    // Signal chain strip (6 drag-and-drop slots)
+    ChainStrip chainStrip;
+
+    // Shared gain-staging strip (sits side-by-side with LCD)
     GainStagingStrip gainStrip;
 
-    // Dynamic control area inside a flat viewport (only scrolls if >10 params)
+    // Dynamic control area (6-col knobs + 2-up compact radio packing)
     juce::Viewport controlsViewport;
     juce::Component controlsContent;
     std::vector<std::unique_ptr<RadioRowControl>> radioRows;
     std::vector<std::unique_ptr<KnobTileControl>> knobTiles;
 
-    // Footswitch section
+    // Inline footswitch section (LATCH/UNLATCH + stomp bar for focused slot)
     juce::TextButton latchBtn { "LATCH" };
     juce::TextButton unlatchBtn { "UNLATCH" };
     FootswitchBar footswitchBar;
 
-    // In-plugin grouped & searchable effect browser overlay
-    EffectBrowserOverlay browserOverlay;
+    // Collapsible right-hand Effect Library drawer
+    EffectLibraryPanel libraryPanel;
 
-    int displayedEffectIndex = -1;
-    bool displayedBypass = false;
+    bool libraryOpen = true;
+    uint32_t lastUiStateVersion = 0;
+    int displayedSlotIndex = -1;
+    int displayedEffectIndex = -2;
+    bool displayedMasterBypass = false;
     int displayedOsIndex = -1;
+
+    juce::Rectangle<int> headerRect;
+    juce::Rectangle<int> editorPanelRect;
+    juce::Rectangle<int> lcdRect;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MultiFxAudioProcessorEditor)
 };

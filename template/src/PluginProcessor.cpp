@@ -53,8 +53,22 @@ int osIndexToFactor(int osIdx) {
 
 } // namespace
 
-juce::String MultiFxAudioProcessor::paramSlotId(int slotIndex) {
-    return "param" + juce::String(slotIndex + 1);
+juce::String MultiFxAudioProcessor::slotEffectParamId(int chainSlot) {
+    if (chainSlot == 0) return "effect";
+    return "slot" + juce::String(chainSlot + 1) + "_effect";
+}
+
+juce::String MultiFxAudioProcessor::slotBypassParamId(int chainSlot) {
+    return "slot" + juce::String(chainSlot + 1) + "_bypass";
+}
+
+juce::String MultiFxAudioProcessor::slotParamId(int chainSlot, int paramIndex) {
+    if (chainSlot == 0) return "param" + juce::String(paramIndex + 1);
+    return "slot" + juce::String(chainSlot + 1) + "_param" + juce::String(paramIndex + 1);
+}
+
+int MultiFxAudioProcessor::emptyChoiceIndex() {
+    return static_cast<int>(getEffectRegistry().size());
 }
 
 MultiFxAudioProcessor::MultiFxAudioProcessor()
@@ -63,47 +77,51 @@ MultiFxAudioProcessor::MultiFxAudioProcessor()
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "PARAMETERS", createParameterLayout()) {
     const auto& registry = getEffectRegistry();
-    const int maxSlots = getMaxParamSlots();
+    const int maxParams = std::min(getMaxParamSlots(), kMaxSlotParams);
 
-    savedEffectParams.resize(registry.size());
-    effectUnlatchModes.resize(registry.size(), false);
-    for (size_t i = 0; i < registry.size(); ++i) {
-        savedEffectParams[i].assign(static_cast<size_t>(maxSlots), 0.5f);
-        for (size_t k = 0; k < registry[i].params.size() && k < static_cast<size_t>(maxSlots); ++k) {
-            savedEffectParams[i][k] = registry[i].params[k].toNormalized(registry[i].params[k].initVal);
-        }
-        effectUnlatchModes[i] = registry[i].footswitchDefaultUnlatch;
-    }
-
-    effectParamRaw = apvts.getRawParameterValue("effect");
     bypassParamRaw = apvts.getRawParameterValue("bypass");
     osParamRaw = apvts.getRawParameterValue("oversampling");
     inGainParamRaw = apvts.getRawParameterValue("in_gain");
     outGainParamRaw = apvts.getRawParameterValue("out_gain");
     gainLinkParamRaw = apvts.getRawParameterValue("gain_link");
 
-    slotParamRaws.resize(static_cast<size_t>(maxSlots), nullptr);
-    for (int k = 0; k < maxSlots; ++k) {
-        slotParamRaws[static_cast<size_t>(k)] = apvts.getRawParameterValue(paramSlotId(k));
+    for (int s = 0; s < kMaxChainSlots; ++s) {
+        const auto su = static_cast<size_t>(s);
+        slotEffectRaws[su] = apvts.getRawParameterValue(slotEffectParamId(s));
+        slotBypassRaws[su] = apvts.getRawParameterValue(slotBypassParamId(s));
+        slotParamRaws[su].resize(static_cast<size_t>(maxParams), nullptr);
+        for (int k = 0; k < maxParams; ++k) {
+            slotParamRaws[su][static_cast<size_t>(k)] = apvts.getRawParameterValue(slotParamId(s, k));
+        }
+
+        const int initEff = (s == 0 && !registry.empty()) ? 0 : -1;
+        chain[su].effectIndex = initEff;
+        chain[su].unlatchMode = (initEff >= 0) ? registry[static_cast<size_t>(initEff)].footswitchDefaultUnlatch : false;
+        slotEffectIndices[su].store(initEff, std::memory_order_relaxed);
+        slotUnlatchFlags[su].store(chain[su].unlatchMode, std::memory_order_relaxed);
+        slotParamsDirty[su].store(true, std::memory_order_relaxed);
     }
 
-    // Load initial effect's default parameter values into APVTS without notifying host during construction
+    // Load Slot 0's default parameter values into APVTS without notifying host during construction
     if (!registry.empty()) {
-        isSwitchingEffect.store(true, std::memory_order_release);
-        for (int k = 0; k < maxSlots; ++k) {
-            if (auto* p = apvts.getParameter(paramSlotId(k))) {
-                p->setValue(savedEffectParams[0][static_cast<size_t>(k)]);
+        for (int k = 0; k < maxParams && k < static_cast<int>(registry[0].params.size()); ++k) {
+            const float norm = registry[0].params[static_cast<size_t>(k)].toNormalized(
+                registry[0].params[static_cast<size_t>(k)].initVal);
+            if (auto* p = apvts.getParameter(slotParamId(0, k))) {
+                p->setValue(norm);
             }
         }
-        isSwitchingEffect.store(false, std::memory_order_release);
     }
 
-    apvts.addParameterListener("effect", this);
     apvts.addParameterListener("oversampling", this);
     apvts.addParameterListener("in_gain", this);
     apvts.addParameterListener("out_gain", this);
-    for (int k = 0; k < maxSlots; ++k) {
-        apvts.addParameterListener(paramSlotId(k), this);
+    for (int s = 0; s < kMaxChainSlots; ++s) {
+        apvts.addParameterListener(slotEffectParamId(s), this);
+        apvts.addParameterListener(slotBypassParamId(s), this);
+        for (int k = 0; k < maxParams; ++k) {
+            apvts.addParameterListener(slotParamId(s, k), this);
+        }
     }
 
     os2x = std::make_unique<juce::dsp::Oversampling<float>>(
@@ -112,17 +130,20 @@ MultiFxAudioProcessor::MultiFxAudioProcessor()
         2, 2, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true);
 
     std::lock_guard<std::mutex> lock(dspMutex);
-    rebuildActiveDspLocked(0, 0);
+    rebuildAllSlotDspsLocked(0);
 }
 
 MultiFxAudioProcessor::~MultiFxAudioProcessor() {
-    apvts.removeParameterListener("effect", this);
     apvts.removeParameterListener("oversampling", this);
     apvts.removeParameterListener("in_gain", this);
     apvts.removeParameterListener("out_gain", this);
-    const int maxSlots = getMaxParamSlots();
-    for (int k = 0; k < maxSlots; ++k) {
-        apvts.removeParameterListener(paramSlotId(k), this);
+    const int maxParams = std::min(getMaxParamSlots(), kMaxSlotParams);
+    for (int s = 0; s < kMaxChainSlots; ++s) {
+        apvts.removeParameterListener(slotEffectParamId(s), this);
+        apvts.removeParameterListener(slotBypassParamId(s), this);
+        for (int k = 0; k < maxParams; ++k) {
+            apvts.removeParameterListener(slotParamId(s, k), this);
+        }
     }
 }
 
@@ -134,16 +155,18 @@ juce::AudioProcessorValueTreeState::ParameterLayout MultiFxAudioProcessor::creat
     for (const auto& eff : registry) {
         effectChoices.add(eff.zd2Display.empty() ? eff.name : eff.zd2Display);
     }
-    if (effectChoices.isEmpty()) {
-        effectChoices.add("None");
-    }
+    // Append "Empty" at the end so legacy 0..N-1 indices never shift
+    effectChoices.add("Empty");
+    const int emptyIdx = effectChoices.size() - 1;
 
+    // --- Slot 1 Effect (legacy ID "effect", default 0 if registry non-empty) ---
     params.push_back(std::make_unique<juce::AudioParameterChoice>(
-        juce::ParameterID{ "effect", 1 },
-        "Effect",
+        juce::ParameterID{ slotEffectParamId(0), 1 },
+        "S1 Effect",
         effectChoices,
-        0));
+        registry.empty() ? emptyIdx : 0));
 
+    // --- Global parameters (legacy IDs preserved) ---
     params.push_back(std::make_unique<juce::AudioParameterBool>(
         juce::ParameterID{ "bypass", 1 },
         "Bypass",
@@ -181,28 +204,75 @@ juce::AudioProcessorValueTreeState::ParameterLayout MultiFxAudioProcessor::creat
         "Gain Link",
         true));
 
-    const int maxSlots = getMaxParamSlots();
-    for (int k = 0; k < maxSlots; ++k) {
-        const int slot = k;
+    const int maxParams = std::min(getMaxParamSlots(), kMaxSlotParams);
+
+    // --- Slot 1 Params (legacy IDs "param1".."paramN") + Slot 1 Bypass ---
+    for (int k = 0; k < maxParams; ++k) {
+        const int paramIdx = k;
         auto attrs = juce::AudioParameterFloatAttributes()
-            .withStringFromValueFunction([this, slot](float value, int /*maxLen*/) -> juce::String {
+            .withStringFromValueFunction([this, paramIdx](float value, int /*maxLen*/) -> juce::String {
                 const auto& reg = getEffectRegistry();
-                const int idx = activeEffectIndex.load(std::memory_order_acquire);
+                const int idx = getSlotEffectIndex(0);
                 if (idx >= 0 && idx < static_cast<int>(reg.size())) {
                     const auto& eff = reg[static_cast<size_t>(idx)];
-                    if (slot < static_cast<int>(eff.params.size())) {
-                        return juce::String(eff.params[static_cast<size_t>(slot)].formatValue(value));
+                    if (paramIdx < static_cast<int>(eff.params.size())) {
+                        return juce::String(eff.params[static_cast<size_t>(paramIdx)].formatValue(value));
                     }
                 }
                 return juce::String(value, 2);
             });
 
         params.push_back(std::make_unique<juce::AudioParameterFloat>(
-            juce::ParameterID{ paramSlotId(k), 1 },
-            "Param " + juce::String(k + 1),
+            juce::ParameterID{ slotParamId(0, k), 1 },
+            "S1 Param " + juce::String(k + 1),
             juce::NormalisableRange<float>(0.0f, 1.0f, 0.0001f),
             0.5f,
             attrs));
+    }
+
+    params.push_back(std::make_unique<juce::AudioParameterBool>(
+        juce::ParameterID{ slotBypassParamId(0), 1 },
+        "S1 Bypass",
+        false));
+
+    // --- Slots 2..6 (Effect + Bypass + Param 1..N) ---
+    for (int s = 1; s < kMaxChainSlots; ++s) {
+        const juce::String prefix = "S" + juce::String(s + 1) + " ";
+
+        params.push_back(std::make_unique<juce::AudioParameterChoice>(
+            juce::ParameterID{ slotEffectParamId(s), 1 },
+            prefix + "Effect",
+            effectChoices,
+            emptyIdx));
+
+        params.push_back(std::make_unique<juce::AudioParameterBool>(
+            juce::ParameterID{ slotBypassParamId(s), 1 },
+            prefix + "Bypass",
+            false));
+
+        for (int k = 0; k < maxParams; ++k) {
+            const int chainSlot = s;
+            const int paramIdx = k;
+            auto attrs = juce::AudioParameterFloatAttributes()
+                .withStringFromValueFunction([this, chainSlot, paramIdx](float value, int /*maxLen*/) -> juce::String {
+                    const auto& reg = getEffectRegistry();
+                    const int idx = getSlotEffectIndex(chainSlot);
+                    if (idx >= 0 && idx < static_cast<int>(reg.size())) {
+                        const auto& eff = reg[static_cast<size_t>(idx)];
+                        if (paramIdx < static_cast<int>(eff.params.size())) {
+                            return juce::String(eff.params[static_cast<size_t>(paramIdx)].formatValue(value));
+                        }
+                    }
+                    return juce::String(value, 2);
+                });
+
+            params.push_back(std::make_unique<juce::AudioParameterFloat>(
+                juce::ParameterID{ slotParamId(s, k), 1 },
+                prefix + "Param " + juce::String(k + 1),
+                juce::NormalisableRange<float>(0.0f, 1.0f, 0.0001f),
+                0.5f,
+                attrs));
+        }
     }
 
     return { params.begin(), params.end() };
@@ -216,41 +286,184 @@ juce::AudioProcessorParameter* MultiFxAudioProcessor::getBypassParameter() const
     return apvts.getParameter("bypass");
 }
 
+int MultiFxAudioProcessor::getSlotEffectIndex(int slotIdx) const {
+    if (slotIdx < 0 || slotIdx >= kMaxChainSlots) return -1;
+    return slotEffectIndices[static_cast<size_t>(slotIdx)].load(std::memory_order_acquire);
+}
+
+bool MultiFxAudioProcessor::isSlotBypassed(int slotIdx) const {
+    if (slotIdx < 0 || slotIdx >= kMaxChainSlots) return true;
+    auto* raw = slotBypassRaws[static_cast<size_t>(slotIdx)];
+    return raw != nullptr && raw->load(std::memory_order_relaxed) >= 0.5f;
+}
+
+bool MultiFxAudioProcessor::isSlotUnlatchMode(int slotIdx) const {
+    if (slotIdx < 0 || slotIdx >= kMaxChainSlots) return false;
+    return slotUnlatchFlags[static_cast<size_t>(slotIdx)].load(std::memory_order_acquire);
+}
+
+int MultiFxAudioProcessor::getActiveSlotCount() const {
+    int count = 0;
+    for (int s = 0; s < kMaxChainSlots; ++s) {
+        if (slotEffectIndices[static_cast<size_t>(s)].load(std::memory_order_acquire) >= 0) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+const EffectDescriptor* MultiFxAudioProcessor::getFocusedEffect() const {
+    const auto& reg = getEffectRegistry();
+    const int idx = getActiveEffectIndex();
+    if (idx < 0 || idx >= static_cast<int>(reg.size())) return nullptr;
+    return &reg[static_cast<size_t>(idx)];
+}
+
 const EffectDescriptor& MultiFxAudioProcessor::getActiveEffect() const {
     const auto& reg = getEffectRegistry();
-    const int idx = std::clamp(activeEffectIndex.load(std::memory_order_acquire),
-                               0, std::max(0, static_cast<int>(reg.size()) - 1));
+    const int idx = std::clamp(getActiveEffectIndex(), 0, std::max(0, static_cast<int>(reg.size()) - 1));
     return reg[static_cast<size_t>(idx)];
+}
+
+void MultiFxAudioProcessor::selectSlot(int slotIdx) {
+    slotIdx = std::clamp(slotIdx, 0, kMaxChainSlots - 1);
+    const int prev = focusedSlotIndex.exchange(slotIdx, std::memory_order_acq_rel);
+    if (prev != slotIdx) {
+        uiStateVersion.fetch_add(1, std::memory_order_release);
+    }
+}
+
+void MultiFxAudioProcessor::setSlotEffect(int slotIdx, int effectIdx) {
+    if (slotIdx < 0 || slotIdx >= kMaxChainSlots) return;
+    const auto& reg = getEffectRegistry();
+    const int numEffects = static_cast<int>(reg.size());
+    if (effectIdx >= numEffects) effectIdx = numEffects - 1;
+    if (effectIdx < 0) effectIdx = -1;
+
+    const int maxParams = std::min(getMaxParamSlots(), kMaxSlotParams);
+
+    // Reset slot's default params, bypass, and unlatch before updating the APVTS effect choice
+    if (effectIdx >= 0) {
+        const auto& eff = reg[static_cast<size_t>(effectIdx)];
+        setSlotUnlatchMode(slotIdx, eff.footswitchDefaultUnlatch);
+        for (int k = 0; k < maxParams; ++k) {
+            float norm = 0.5f;
+            if (k < static_cast<int>(eff.params.size())) {
+                norm = eff.params[static_cast<size_t>(k)].toNormalized(eff.params[static_cast<size_t>(k)].initVal);
+            }
+            if (auto* p = apvts.getParameter(slotParamId(slotIdx, k))) {
+                p->setValueNotifyingHost(norm);
+            }
+        }
+    } else {
+        setSlotUnlatchMode(slotIdx, false);
+    }
+
+    if (auto* bp = apvts.getParameter(slotBypassParamId(slotIdx))) {
+        bp->setValueNotifyingHost(0.0f);
+    }
+
+    const int choiceIdx = (effectIdx < 0) ? emptyChoiceIndex() : effectIdx;
+    if (auto* ep = apvts.getParameter(slotEffectParamId(slotIdx))) {
+        ep->setValueNotifyingHost(ep->convertTo0to1(static_cast<float>(choiceIdx)));
+    }
+
+    // Ensure state is updated even if the APVTS choice value was identical
+    slotParamsDirty[static_cast<size_t>(slotIdx)].store(true, std::memory_order_release);
+    uiStateVersion.fetch_add(1, std::memory_order_release);
+}
+
+void MultiFxAudioProcessor::swapSlots(int fromIdx, int toIdx) {
+    if (fromIdx < 0 || fromIdx >= kMaxChainSlots || toIdx < 0 || toIdx >= kMaxChainSlots || fromIdx == toIdx) {
+        return;
+    }
+
+    const int maxParams = std::min(getMaxParamSlots(), kMaxSlotParams);
+    const auto fu = static_cast<size_t>(fromIdx);
+    const auto tu = static_cast<size_t>(toIdx);
+
+    // Snapshot APVTS values for both slots
+    const int effA = getSlotEffectIndex(fromIdx);
+    const int effB = getSlotEffectIndex(toIdx);
+    const bool bypA = isSlotBypassed(fromIdx);
+    const bool bypB = isSlotBypassed(toIdx);
+    std::vector<float> paramsA(static_cast<size_t>(maxParams), 0.5f);
+    std::vector<float> paramsB(static_cast<size_t>(maxParams), 0.5f);
+    for (int k = 0; k < maxParams; ++k) {
+        if (slotParamRaws[fu][static_cast<size_t>(k)]) paramsA[static_cast<size_t>(k)] = slotParamRaws[fu][static_cast<size_t>(k)]->load(std::memory_order_relaxed);
+        if (slotParamRaws[tu][static_cast<size_t>(k)]) paramsB[static_cast<size_t>(k)] = slotParamRaws[tu][static_cast<size_t>(k)]->load(std::memory_order_relaxed);
+    }
+
+    isSwappingSlots.store(true, std::memory_order_release);
+
+    // Swap live DSP objects under dspMutex so reverb/delay tails stay intact
+    {
+        std::lock_guard<std::mutex> lock(dspMutex);
+        std::swap(chain[fu], chain[tu]);
+        slotEffectIndices[fu].store(chain[fu].effectIndex, std::memory_order_release);
+        slotEffectIndices[tu].store(chain[tu].effectIndex, std::memory_order_release);
+        slotUnlatchFlags[fu].store(chain[fu].unlatchMode, std::memory_order_release);
+        slotUnlatchFlags[tu].store(chain[tu].unlatchMode, std::memory_order_release);
+    }
+
+    // Write swapped values back into APVTS for host visibility
+    const int emptyIdx = emptyChoiceIndex();
+    auto writeSlot = [this, maxParams, emptyIdx](int s, int effIdx, bool byp, const std::vector<float>& vals) {
+        if (auto* ep = apvts.getParameter(slotEffectParamId(s))) {
+            ep->setValueNotifyingHost(ep->convertTo0to1(static_cast<float>(effIdx < 0 ? emptyIdx : effIdx)));
+        }
+        if (auto* bp = apvts.getParameter(slotBypassParamId(s))) {
+            bp->setValueNotifyingHost(byp ? 1.0f : 0.0f);
+        }
+        for (int k = 0; k < maxParams; ++k) {
+            if (auto* p = apvts.getParameter(slotParamId(s, k))) {
+                p->setValueNotifyingHost(vals[static_cast<size_t>(k)]);
+            }
+        }
+    };
+    writeSlot(fromIdx, effB, bypB, paramsB);
+    writeSlot(toIdx, effA, bypA, paramsA);
+
+    isSwappingSlots.store(false, std::memory_order_release);
+
+    slotParamsDirty[fu].store(true, std::memory_order_release);
+    slotParamsDirty[tu].store(true, std::memory_order_release);
+    focusedSlotIndex.store(toIdx, std::memory_order_release);
+    uiStateVersion.fetch_add(1, std::memory_order_release);
+}
+
+void MultiFxAudioProcessor::setSlotBypassed(int slotIdx, bool bypassed) {
+    if (slotIdx < 0 || slotIdx >= kMaxChainSlots) return;
+    if (auto* p = apvts.getParameter(slotBypassParamId(slotIdx))) {
+        p->setValueNotifyingHost(bypassed ? 1.0f : 0.0f);
+    }
+    uiStateVersion.fetch_add(1, std::memory_order_release);
+}
+
+void MultiFxAudioProcessor::setSlotUnlatchMode(int slotIdx, bool unlatch) {
+    if (slotIdx < 0 || slotIdx >= kMaxChainSlots) return;
+    {
+        std::lock_guard<std::mutex> lock(dspMutex);
+        chain[static_cast<size_t>(slotIdx)].unlatchMode = unlatch;
+    }
+    slotUnlatchFlags[static_cast<size_t>(slotIdx)].store(unlatch, std::memory_order_release);
+    uiStateVersion.fetch_add(1, std::memory_order_release);
 }
 
 void MultiFxAudioProcessor::selectEffect(int newIndex) {
     const int count = getNumEffects();
     if (count <= 0) return;
     newIndex = std::clamp(newIndex, 0, count - 1);
-    if (auto* p = apvts.getParameter("effect")) {
-        p->setValueNotifyingHost(p->convertTo0to1(static_cast<float>(newIndex)));
-    }
+    setSlotEffect(getFocusedSlotIndex(), newIndex);
 }
 
 void MultiFxAudioProcessor::stepEffect(int delta) {
     const int count = getNumEffects();
     if (count <= 0) return;
     int cur = getActiveEffectIndex();
-    int next = (cur + delta) % count;
+    int next = (cur < 0) ? (delta >= 0 ? 0 : count - 1) : ((cur + delta) % count);
     if (next < 0) next += count;
     selectEffect(next);
-}
-
-bool MultiFxAudioProcessor::isUnlatchMode(int effectIdx) const {
-    if (effectIdx < 0 || effectIdx >= static_cast<int>(effectUnlatchModes.size()))
-        return false;
-    return effectUnlatchModes[static_cast<size_t>(effectIdx)];
-}
-
-void MultiFxAudioProcessor::setUnlatchMode(int effectIdx, bool unlatch) {
-    if (effectIdx < 0 || effectIdx >= static_cast<int>(effectUnlatchModes.size()))
-        return;
-    effectUnlatchModes[static_cast<size_t>(effectIdx)] = unlatch;
 }
 
 bool MultiFxAudioProcessor::isBypassed() const {
@@ -313,47 +526,16 @@ void MultiFxAudioProcessor::setPedalCalibration(bool enabled) {
 }
 
 void MultiFxAudioProcessor::parameterChanged(const juce::String& parameterID, float newValue) {
-    if (parameterID == "effect") {
-        const int count = getNumEffects();
-        if (count <= 0) return;
-        const int nextIdx = std::clamp(static_cast<int>(std::lround(newValue)), 0, count - 1);
-        const int prevIdx = activeEffectIndex.load(std::memory_order_acquire);
-        if (nextIdx == prevIdx) return;
-
-        const int maxSlots = getMaxParamSlots();
-
-        // Save outgoing effect's parameter values
-        if (prevIdx >= 0 && prevIdx < count) {
-            for (int k = 0; k < maxSlots; ++k) {
-                savedEffectParams[static_cast<size_t>(prevIdx)][static_cast<size_t>(k)] =
-                    slotParamRaws[static_cast<size_t>(k)]->load(std::memory_order_relaxed);
-            }
-        }
-
-        // Load incoming effect's saved/default parameter values
-        isSwitchingEffect.store(true, std::memory_order_release);
-        activeEffectIndex.store(nextIdx, std::memory_order_release);
-        for (int k = 0; k < maxSlots; ++k) {
-            if (auto* p = apvts.getParameter(paramSlotId(k))) {
-                p->setValueNotifyingHost(savedEffectParams[static_cast<size_t>(nextIdx)][static_cast<size_t>(k)]);
-            }
-        }
-        isSwitchingEffect.store(false, std::memory_order_release);
-
-        std::lock_guard<std::mutex> lock(dspMutex);
-        rebuildActiveDspLocked(nextIdx, activeOsIndex.load(std::memory_order_acquire));
-        return;
-    }
-
     if (parameterID == "oversampling") {
         const int newOs = std::clamp(static_cast<int>(std::lround(newValue)), 0, 2);
         const int prevOs = activeOsIndex.exchange(newOs, std::memory_order_acq_rel);
         if (newOs != prevOs) {
             {
                 std::lock_guard<std::mutex> lock(dspMutex);
-                rebuildActiveDspLocked(activeEffectIndex.load(std::memory_order_acquire), newOs);
+                rebuildAllSlotDspsLocked(newOs);
             }
             updateLatencyForOversampling(newOs);
+            uiStateVersion.fetch_add(1, std::memory_order_release);
         }
         return;
     }
@@ -388,24 +570,72 @@ void MultiFxAudioProcessor::parameterChanged(const juce::String& parameterID, fl
         return;
     }
 
-    // Param slot change: keep savedEffectParams in sync
-    if (!isSwitchingEffect.load(std::memory_order_acquire) && parameterID.startsWith("param")) {
-        const int slot = parameterID.substring(5).getIntValue() - 1;
-        const int effIdx = activeEffectIndex.load(std::memory_order_acquire);
-        if (slot >= 0 && slot < getMaxParamSlots() && effIdx >= 0 && effIdx < getNumEffects()) {
-            savedEffectParams[static_cast<size_t>(effIdx)][static_cast<size_t>(slot)] = newValue;
+    if (isSwappingSlots.load(std::memory_order_acquire)) {
+        return;
+    }
+
+    // Slot 0 legacy param: "param1".."paramN"
+    if (parameterID.startsWith("param")) {
+        slotParamsDirty[0].store(true, std::memory_order_release);
+        return;
+    }
+
+    // Slot 0 legacy effect: "effect"
+    if (parameterID == "effect") {
+        const int rawIdx = static_cast<int>(std::lround(newValue));
+        const int effIdx = (rawIdx >= 0 && rawIdx < getNumEffects()) ? rawIdx : -1;
+        if (effIdx != slotEffectIndices[0].load(std::memory_order_acquire)) {
+            std::lock_guard<std::mutex> lock(dspMutex);
+            chain[0].effectIndex = effIdx;
+            slotEffectIndices[0].store(effIdx, std::memory_order_release);
+            slotParamsDirty[0].store(true, std::memory_order_release);
+            rebuildSlotDspLocked(0, activeOsIndex.load(std::memory_order_acquire));
+        }
+        uiStateVersion.fetch_add(1, std::memory_order_release);
+        return;
+    }
+
+    // Per-slot IDs: "slot<1..6>_effect", "slot<1..6>_bypass", "slot<2..6>_param<1..N>"
+    if (parameterID.startsWith("slot")) {
+        const int underscore = parameterID.indexOfChar('_');
+        if (underscore > 4) {
+            const int slotIdx = parameterID.substring(4, underscore).getIntValue() - 1;
+            if (slotIdx >= 0 && slotIdx < kMaxChainSlots) {
+                const juce::String suffix = parameterID.substring(underscore + 1);
+                if (suffix == "effect") {
+                    const int rawIdx = static_cast<int>(std::lround(newValue));
+                    const int effIdx = (rawIdx >= 0 && rawIdx < getNumEffects()) ? rawIdx : -1;
+                    if (effIdx != slotEffectIndices[static_cast<size_t>(slotIdx)].load(std::memory_order_acquire)) {
+                        std::lock_guard<std::mutex> lock(dspMutex);
+                        chain[static_cast<size_t>(slotIdx)].effectIndex = effIdx;
+                        slotEffectIndices[static_cast<size_t>(slotIdx)].store(effIdx, std::memory_order_release);
+                        slotParamsDirty[static_cast<size_t>(slotIdx)].store(true, std::memory_order_release);
+                        rebuildSlotDspLocked(slotIdx, activeOsIndex.load(std::memory_order_acquire));
+                    }
+                    uiStateVersion.fetch_add(1, std::memory_order_release);
+                } else if (suffix == "bypass") {
+                    uiStateVersion.fetch_add(1, std::memory_order_release);
+                } else if (suffix.startsWith("param")) {
+                    slotParamsDirty[static_cast<size_t>(slotIdx)].store(true, std::memory_order_release);
+                }
+            }
         }
     }
 }
 
-void MultiFxAudioProcessor::rebuildActiveDspLocked(int effectIdx, int osIdx) {
-    const auto& reg = getEffectRegistry();
-    if (reg.empty()) return;
-    effectIdx = std::clamp(effectIdx, 0, static_cast<int>(reg.size()) - 1);
-    const auto& desc = reg[static_cast<size_t>(effectIdx)];
+void MultiFxAudioProcessor::rebuildSlotDspLocked(int slotIdx, int osIdx) {
+    if (slotIdx < 0 || slotIdx >= kMaxChainSlots) return;
+    auto& slot = chain[static_cast<size_t>(slotIdx)];
+    slot.zones.clear();
+    slot.dsp.reset();
 
+    const auto& reg = getEffectRegistry();
+    if (slot.effectIndex < 0 || slot.effectIndex >= static_cast<int>(reg.size())) {
+        return;
+    }
+
+    const auto& desc = reg[static_cast<size_t>(slot.effectIndex)];
     auto newDsp = desc.factory ? desc.factory() : nullptr;
-    activeZones.clear();
 
     if (newDsp) {
         const int factor = osIndexToFactor(osIdx);
@@ -415,49 +645,58 @@ void MultiFxAudioProcessor::rebuildActiveDspLocked(int effectIdx, int osIdx) {
         ZoneCollectorUI collector;
         newDsp->buildUserInterface(&collector);
 
-        activeZones.assign(desc.params.size(), nullptr);
+        slot.zones.assign(desc.params.size(), nullptr);
         std::vector<bool> used(collector.entries.size(), false);
 
-        // First pass: exact normalized label match
         for (size_t i = 0; i < desc.params.size(); ++i) {
             const std::string want = normalizeLabel(desc.params[i].label.c_str());
             for (size_t j = 0; j < collector.entries.size(); ++j) {
                 if (!used[j] && collector.entries[j].normLabel == want) {
-                    activeZones[i] = collector.entries[j].zone;
+                    slot.zones[i] = collector.entries[j].zone;
                     used[j] = true;
                     break;
                 }
             }
         }
-        // Second pass: positional fallback for any unmatched control
         size_t nextUnused = 0;
         for (size_t i = 0; i < desc.params.size(); ++i) {
-            if (activeZones[i] != nullptr) continue;
+            if (slot.zones[i] != nullptr) continue;
             while (nextUnused < used.size() && used[nextUnused]) ++nextUnused;
             if (nextUnused < collector.entries.size()) {
-                activeZones[i] = collector.entries[nextUnused].zone;
+                slot.zones[i] = collector.entries[nextUnused].zone;
                 used[nextUnused] = true;
             }
         }
+
+        slot.wetMix.reset(static_cast<double>(targetSr), 0.005);
+        slot.wetMix.setCurrentAndTargetValue(isSlotBypassed(slotIdx) ? 0.0f : 1.0f);
     }
 
-    activeDsp = std::move(newDsp);
-    applyParamsToFaustLocked(effectIdx);
+    slot.dsp = std::move(newDsp);
+    applySlotParamsLocked(slotIdx);
+}
 
+void MultiFxAudioProcessor::rebuildAllSlotDspsLocked(int osIdx) {
+    for (int s = 0; s < kMaxChainSlots; ++s) {
+        rebuildSlotDspLocked(s, osIdx);
+    }
     if (os2x) os2x->reset();
     if (os4x) os4x->reset();
 }
 
-void MultiFxAudioProcessor::applyParamsToFaustLocked(int effectIdx) {
+void MultiFxAudioProcessor::applySlotParamsLocked(int slotIdx) {
+    if (slotIdx < 0 || slotIdx >= kMaxChainSlots) return;
+    auto& slot = chain[static_cast<size_t>(slotIdx)];
     const auto& reg = getEffectRegistry();
-    if (effectIdx < 0 || effectIdx >= static_cast<int>(reg.size())) return;
-    const auto& desc = reg[static_cast<size_t>(effectIdx)];
-    const int maxSlots = getMaxParamSlots();
+    if (slot.effectIndex < 0 || slot.effectIndex >= static_cast<int>(reg.size())) return;
 
-    for (size_t i = 0; i < desc.params.size() && i < activeZones.size() && i < static_cast<size_t>(maxSlots); ++i) {
-        if (activeZones[i] != nullptr && slotParamRaws[i] != nullptr) {
-            const float norm = slotParamRaws[i]->load(std::memory_order_relaxed);
-            *activeZones[i] = desc.params[i].toFaustValue(norm);
+    const auto& desc = reg[static_cast<size_t>(slot.effectIndex)];
+    const auto& raws = slotParamRaws[static_cast<size_t>(slotIdx)];
+
+    for (size_t i = 0; i < desc.params.size() && i < slot.zones.size() && i < raws.size(); ++i) {
+        if (slot.zones[i] != nullptr && raws[i] != nullptr) {
+            const float norm = raws[i]->load(std::memory_order_relaxed);
+            *slot.zones[i] = desc.params[i].toFaustValue(norm);
         }
     }
 }
@@ -477,7 +716,6 @@ void MultiFxAudioProcessor::updateLatencyForOversampling(int osIdx) {
 }
 
 void MultiFxAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
-    const int effIdx = activeEffectIndex.load(std::memory_order_acquire);
     const int osIdx = getOversamplingIndex();
 
     {
@@ -493,25 +731,31 @@ void MultiFxAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBlock
 
         const int maxOsBlock = hostBlockSize * 4 + 64;
         wetBuffer.setSize(2, hostBlockSize, false, true, true);
-        faustInBuffer.setSize(2, maxOsBlock, false, true, true);
-        faustOutBuffer.setSize(2, maxOsBlock, false, true, true);
+        faustBufA.setSize(2, maxOsBlock, false, true, true);
+        faustBufB.setSize(2, maxOsBlock, false, true, true);
 
         bypassWetMix.reset(hostSampleRate, 0.005);
         bypassWetMix.setCurrentAndTargetValue(isBypassed() ? 0.0f : 1.0f);
 
+        const float inDb = getInGainDb();
+        const float outDb = getOutGainDb();
+        cachedInGainDb = inDb;
+        cachedInGainLin = juce::Decibels::decibelsToGain(inDb);
+        cachedOutGainDb = outDb;
+        cachedOutGainLin = juce::Decibels::decibelsToGain(outDb);
+
         inGainSmooth.reset(hostSampleRate, 0.005);
-        inGainSmooth.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(getInGainDb()));
+        inGainSmooth.setCurrentAndTargetValue(cachedInGainLin);
         outGainSmooth.reset(hostSampleRate, 0.005);
-        outGainSmooth.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(getOutGainDb()));
-        lastInGainDb = getInGainDb();
-        lastOutGainDb = getOutGainDb();
+        outGainSmooth.setCurrentAndTargetValue(cachedOutGainLin);
+        lastInGainDb = inDb;
+        lastOutGainDb = outDb;
 
         activeOsIndex.store(osIdx, std::memory_order_release);
         isPrepared.store(true, std::memory_order_release);
-        rebuildActiveDspLocked(effIdx, osIdx);
+        rebuildAllSlotDspsLocked(osIdx);
     }
 
-    // Notify host of latency changes only AFTER releasing dspMutex to avoid re-entrancy deadlocks
     updateLatencyForOversampling(osIdx);
 }
 
@@ -529,49 +773,83 @@ bool MultiFxAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) c
     return true;
 }
 
-void MultiFxAudioProcessor::processFaustBlockLocked(float* const* channels, int numCh, int numSamples) {
-    if (!activeDsp || numSamples <= 0) return;
+void MultiFxAudioProcessor::processChainBlockLocked(float* const* channels, int numCh, int numSamples) {
+    if (numSamples <= 0) return;
 
-    const int dspIn = activeDsp->getNumInputs();
-    const int dspOut = activeDsp->getNumOutputs();
-
-    if (numSamples > faustInBuffer.getNumSamples()) {
-        // Fallback safety if host exceeds advertised samplesPerBlock
-        faustInBuffer.setSize(2, numSamples, false, false, true);
-        faustOutBuffer.setSize(2, numSamples, false, false, true);
+    if (numSamples > faustBufA.getNumSamples()) {
+        faustBufA.setSize(2, numSamples, false, false, true);
+        faustBufB.setSize(2, numSamples, false, false, true);
     }
 
-    float* inL = faustInBuffer.getWritePointer(0);
-    float* inR = faustInBuffer.getWritePointer(1);
-    float* outL = faustOutBuffer.getWritePointer(0);
-    float* outR = faustOutBuffer.getWritePointer(1);
+    juce::AudioBuffer<float>* curIn = &faustBufA;
+    juce::AudioBuffer<float>* curOut = &faustBufB;
 
-    std::memcpy(inL, channels[0], sizeof(float) * static_cast<size_t>(numSamples));
+    std::memcpy(curIn->getWritePointer(0), channels[0], sizeof(float) * static_cast<size_t>(numSamples));
     if (numCh >= 2) {
-        std::memcpy(inR, channels[1], sizeof(float) * static_cast<size_t>(numSamples));
+        std::memcpy(curIn->getWritePointer(1), channels[1], sizeof(float) * static_cast<size_t>(numSamples));
     } else {
-        std::memcpy(inR, channels[0], sizeof(float) * static_cast<size_t>(numSamples));
+        std::memcpy(curIn->getWritePointer(1), channels[0], sizeof(float) * static_cast<size_t>(numSamples));
     }
 
-    FAUSTFLOAT* inPtrs[2] = { inL, inR };
-    FAUSTFLOAT* outPtrs[2] = { outL, outR };
+    bool anyProcessed = false;
 
-    // Handle mono-input or stereo-input Faust DSP cleanly
-    activeDsp->compute(numSamples,
-                       dspIn > 0 ? inPtrs : nullptr,
-                       dspOut > 0 ? outPtrs : nullptr);
+    for (int s = 0; s < kMaxChainSlots; ++s) {
+        auto& slot = chain[static_cast<size_t>(s)];
+        if (!slot.dsp) continue;
 
-    if (dspOut == 1) {
-        std::memcpy(outR, outL, sizeof(float) * static_cast<size_t>(numSamples));
-    } else if (dspOut == 0) {
-        std::memset(outL, 0, sizeof(float) * static_cast<size_t>(numSamples));
-        std::memset(outR, 0, sizeof(float) * static_cast<size_t>(numSamples));
+        const bool slotBypass = isSlotBypassed(s);
+        slot.wetMix.setTargetValue(slotBypass ? 0.0f : 1.0f);
+
+        if (slotBypass && !slot.wetMix.isSmoothing() && slot.wetMix.getCurrentValue() <= 0.0001f) {
+            continue;
+        }
+
+        if (slotParamsDirty[static_cast<size_t>(s)].exchange(false, std::memory_order_acq_rel)) {
+            applySlotParamsLocked(s);
+        }
+
+        const int dspIn = slot.dsp->getNumInputs();
+        const int dspOut = slot.dsp->getNumOutputs();
+
+        float* inL = curIn->getWritePointer(0);
+        float* inR = curIn->getWritePointer(1);
+        float* outL = curOut->getWritePointer(0);
+        float* outR = curOut->getWritePointer(1);
+
+        FAUSTFLOAT* inPtrs[2] = { inL, inR };
+        FAUSTFLOAT* outPtrs[2] = { outL, outR };
+
+        slot.dsp->compute(numSamples,
+                          dspIn > 0 ? inPtrs : nullptr,
+                          dspOut > 0 ? outPtrs : nullptr);
+
+        if (dspOut == 1) {
+            std::memcpy(outR, outL, sizeof(float) * static_cast<size_t>(numSamples));
+        } else if (dspOut == 0) {
+            std::memset(outL, 0, sizeof(float) * static_cast<size_t>(numSamples));
+            std::memset(outR, 0, sizeof(float) * static_cast<size_t>(numSamples));
+        }
+
+        if (slot.wetMix.isSmoothing()) {
+            for (int i = 0; i < numSamples; ++i) {
+                const float w = slot.wetMix.getNextValue();
+                const float d = 1.0f - w;
+                outL[i] = inL[i] * d + outL[i] * w;
+                outR[i] = inR[i] * d + outR[i] * w;
+            }
+        }
+
+        std::swap(curIn, curOut);
+        anyProcessed = true;
     }
 
-    // Sanitize NaN/Inf from any extreme feedback settings
+    if (!anyProcessed) return;
+
+    const float* finalL = curIn->getReadPointer(0);
+    const float* finalR = curIn->getReadPointer(1);
     for (int i = 0; i < numSamples; ++i) {
-        float l = outL[i];
-        float r = outR[i];
+        float l = finalL[i];
+        float r = finalR[i];
         if (!std::isfinite(l)) l = 0.0f;
         if (!std::isfinite(r)) r = 0.0f;
         channels[0][i] = l;
@@ -593,24 +871,30 @@ void MultiFxAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
     const bool bypassed = isBypassed();
     bypassWetMix.setTargetValue(bypassed ? 0.0f : 1.0f);
 
-    // If completely bypassed and ramp settled, pass dry untouched
     if (bypassed && !bypassWetMix.isSmoothing() && bypassWetMix.getCurrentValue() <= 0.0001f) {
         return;
     }
 
     std::unique_lock<std::mutex> lock(dspMutex, std::try_to_lock);
-    if (!lock.owns_lock() || !activeDsp) {
+    if (!lock.owns_lock()) {
         return;
     }
 
-    const int effIdx = activeEffectIndex.load(std::memory_order_acquire);
-    applyParamsToFaustLocked(effIdx);
+    bool anySlotActive = false;
+    for (int s = 0; s < kMaxChainSlots; ++s) {
+        if (!chain[static_cast<size_t>(s)].dsp) continue;
+        const bool sb = isSlotBypassed(s);
+        if (!sb || chain[static_cast<size_t>(s)].wetMix.isSmoothing()
+            || chain[static_cast<size_t>(s)].wetMix.getCurrentValue() > 0.0001f) {
+            anySlotActive = true;
+            break;
+        }
+    }
 
     if (wetBuffer.getNumSamples() < numSamples) {
         wetBuffer.setSize(2, numSamples, false, false, true);
     }
 
-    // Copy input into wetBuffer (stereo) and apply smoothed pre-DSP Input Gain
     wetBuffer.copyFrom(0, 0, buffer, 0, 0, numSamples);
     if (numCh >= 2) {
         wetBuffer.copyFrom(1, 0, buffer, 1, 0, numSamples);
@@ -618,59 +902,93 @@ void MultiFxAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce:
         wetBuffer.copyFrom(1, 0, buffer, 0, 0, numSamples);
     }
 
-    inGainSmooth.setTargetValue(juce::Decibels::decibelsToGain(getInGainDb()));
-    outGainSmooth.setTargetValue(juce::Decibels::decibelsToGain(getOutGainDb()));
+    const float inDb = getInGainDb();
+    if (inDb != cachedInGainDb) {
+        cachedInGainDb = inDb;
+        cachedInGainLin = juce::Decibels::decibelsToGain(inDb);
+    }
+    const float outDb = getOutGainDb();
+    if (outDb != cachedOutGainDb) {
+        cachedOutGainDb = outDb;
+        cachedOutGainLin = juce::Decibels::decibelsToGain(outDb);
+    }
+    inGainSmooth.setTargetValue(cachedInGainLin);
+    outGainSmooth.setTargetValue(cachedOutGainLin);
 
     float blockInPeak = 0.0f;
     {
         float* wL = wetBuffer.getWritePointer(0);
         float* wR = wetBuffer.getWritePointer(1);
-        for (int i = 0; i < numSamples; ++i) {
-            const float g = inGainSmooth.getNextValue();
-            wL[i] *= g;
-            wR[i] *= g;
-            const float ap = std::max(std::fabs(wL[i]), std::fabs(wR[i]));
-            if (ap > blockInPeak) blockInPeak = ap;
+        if (inGainSmooth.isSmoothing()) {
+            for (int i = 0; i < numSamples; ++i) {
+                const float g = inGainSmooth.getNextValue();
+                wL[i] *= g;
+                wR[i] *= g;
+                const float ap = std::max(std::fabs(wL[i]), std::fabs(wR[i]));
+                if (ap > blockInPeak) blockInPeak = ap;
+            }
+        } else {
+            const float g = inGainSmooth.getCurrentValue();
+            if (std::fabs(g - 1.0f) > 1e-6f) {
+                juce::FloatVectorOperations::multiply(wL, g, numSamples);
+                juce::FloatVectorOperations::multiply(wR, g, numSamples);
+            }
+            const auto rL = juce::FloatVectorOperations::findMinAndMax(wL, numSamples);
+            const auto rR = juce::FloatVectorOperations::findMinAndMax(wR, numSamples);
+            blockInPeak = std::max({ std::fabs(rL.getStart()), std::fabs(rL.getEnd()),
+                                     std::fabs(rR.getStart()), std::fabs(rR.getEnd()) });
         }
     }
     float prevIn = dspInPeak.load(std::memory_order_relaxed);
     if (blockInPeak > prevIn) dspInPeak.store(blockInPeak, std::memory_order_relaxed);
 
-    const int osIdx = activeOsIndex.load(std::memory_order_acquire);
-    if (osIdx == 1 && os2x) {
-        juce::dsp::AudioBlock<float> block(wetBuffer.getArrayOfWritePointers(), 2, static_cast<size_t>(numSamples));
-        auto osBlock = os2x->processSamplesUp(block);
-        float* osCh[2] = { osBlock.getChannelPointer(0), osBlock.getChannelPointer(1) };
-        processFaustBlockLocked(osCh, 2, static_cast<int>(osBlock.getNumSamples()));
-        os2x->processSamplesDown(block);
-    } else if (osIdx == 2 && os4x) {
-        juce::dsp::AudioBlock<float> block(wetBuffer.getArrayOfWritePointers(), 2, static_cast<size_t>(numSamples));
-        auto osBlock = os4x->processSamplesUp(block);
-        float* osCh[2] = { osBlock.getChannelPointer(0), osBlock.getChannelPointer(1) };
-        processFaustBlockLocked(osCh, 2, static_cast<int>(osBlock.getNumSamples()));
-        os4x->processSamplesDown(block);
-    } else {
-        float* chPtrs[2] = { wetBuffer.getWritePointer(0), wetBuffer.getWritePointer(1) };
-        processFaustBlockLocked(chPtrs, 2, numSamples);
+    if (anySlotActive) {
+        const int osIdx = activeOsIndex.load(std::memory_order_acquire);
+        if (osIdx == 1 && os2x) {
+            juce::dsp::AudioBlock<float> block(wetBuffer.getArrayOfWritePointers(), 2, static_cast<size_t>(numSamples));
+            auto osBlock = os2x->processSamplesUp(block);
+            float* osCh[2] = { osBlock.getChannelPointer(0), osBlock.getChannelPointer(1) };
+            processChainBlockLocked(osCh, 2, static_cast<int>(osBlock.getNumSamples()));
+            os2x->processSamplesDown(block);
+        } else if (osIdx == 2 && os4x) {
+            juce::dsp::AudioBlock<float> block(wetBuffer.getArrayOfWritePointers(), 2, static_cast<size_t>(numSamples));
+            auto osBlock = os4x->processSamplesUp(block);
+            float* osCh[2] = { osBlock.getChannelPointer(0), osBlock.getChannelPointer(1) };
+            processChainBlockLocked(osCh, 2, static_cast<int>(osBlock.getNumSamples()));
+            os4x->processSamplesDown(block);
+        } else {
+            float* chPtrs[2] = { wetBuffer.getWritePointer(0), wetBuffer.getWritePointer(1) };
+            processChainBlockLocked(chPtrs, 2, numSamples);
+        }
     }
 
-    // Apply smoothed post-DSP Output Gain and measure peak
     float blockOutPeak = 0.0f;
     {
         float* wL = wetBuffer.getWritePointer(0);
         float* wR = wetBuffer.getWritePointer(1);
-        for (int i = 0; i < numSamples; ++i) {
-            const float g = outGainSmooth.getNextValue();
-            wL[i] *= g;
-            wR[i] *= g;
-            const float ap = std::max(std::fabs(wL[i]), std::fabs(wR[i]));
-            if (ap > blockOutPeak) blockOutPeak = ap;
+        if (outGainSmooth.isSmoothing()) {
+            for (int i = 0; i < numSamples; ++i) {
+                const float g = outGainSmooth.getNextValue();
+                wL[i] *= g;
+                wR[i] *= g;
+                const float ap = std::max(std::fabs(wL[i]), std::fabs(wR[i]));
+                if (ap > blockOutPeak) blockOutPeak = ap;
+            }
+        } else {
+            const float g = outGainSmooth.getCurrentValue();
+            if (std::fabs(g - 1.0f) > 1e-6f) {
+                juce::FloatVectorOperations::multiply(wL, g, numSamples);
+                juce::FloatVectorOperations::multiply(wR, g, numSamples);
+            }
+            const auto rL = juce::FloatVectorOperations::findMinAndMax(wL, numSamples);
+            const auto rR = juce::FloatVectorOperations::findMinAndMax(wR, numSamples);
+            blockOutPeak = std::max({ std::fabs(rL.getStart()), std::fabs(rL.getEnd()),
+                                      std::fabs(rR.getStart()), std::fabs(rR.getEnd()) });
         }
     }
     float prevOut = pluginOutPeak.load(std::memory_order_relaxed);
     if (blockOutPeak > prevOut) pluginOutPeak.store(blockOutPeak, std::memory_order_relaxed);
 
-    // Click-free bypass crossfade
     if (bypassWetMix.isSmoothing()) {
         for (int i = 0; i < numSamples; ++i) {
             const float w = bypassWetMix.getNextValue();
@@ -704,13 +1022,17 @@ void MultiFxAudioProcessor::getStateInformation(juce::MemoryBlock& destData) {
     auto state = apvts.copyState();
     auto xml = state.createXml();
     if (xml) {
-        const auto& reg = getEffectRegistry();
         auto* metaNode = xml->createNewChildElement("FAUST2VST3_META");
-        for (size_t i = 0; i < reg.size(); ++i) {
-            auto* effNode = metaNode->createNewChildElement("EFFECT");
-            effNode->setAttribute("slug", reg[i].slug);
-            effNode->setAttribute("unlatch", effectUnlatchModes[i] ? 1 : 0);
+        auto* chainNode = metaNode->createNewChildElement("CHAIN");
+        chainNode->setAttribute("focused", getFocusedSlotIndex());
+        chainNode->setAttribute("libraryOpen", isLibraryOpen() ? 1 : 0);
+
+        for (int s = 0; s < kMaxChainSlots; ++s) {
+            auto* slotNode = chainNode->createNewChildElement("SLOT");
+            slotNode->setAttribute("index", s);
+            slotNode->setAttribute("unlatch", isSlotUnlatchMode(s) ? 1 : 0);
         }
+
         copyXmlToBinary(*xml, destData);
     }
 }
@@ -719,32 +1041,68 @@ void MultiFxAudioProcessor::setStateInformation(const void* data, int sizeInByte
     auto xml = getXmlFromBinary(data, sizeInBytes);
     if (!xml) return;
 
-    if (auto* metaNode = xml->getChildByName("FAUST2VST3_META")) {
-        const auto& reg = getEffectRegistry();
-        std::unordered_map<std::string, size_t> slugMap;
-        for (size_t i = 0; i < reg.size(); ++i) slugMap[reg[i].slug] = i;
+    const auto& reg = getEffectRegistry();
+    int restoredFocused = 0;
+    std::array<bool, kMaxChainSlots> restoredUnlatch{};
+    bool hasChainMeta = false;
+    std::unordered_map<std::string, bool> legacyUnlatchBySlug;
 
-        for (auto* effNode : metaNode->getChildWithTagNameIterator("EFFECT")) {
-            const std::string slug = effNode->getStringAttribute("slug").toStdString();
-            auto it = slugMap.find(slug);
-            if (it != slugMap.end()) {
-                effectUnlatchModes[it->second] = effNode->getIntAttribute("unlatch", 0) != 0;
+    if (auto* metaNode = xml->getChildByName("FAUST2VST3_META")) {
+        if (auto* chainNode = metaNode->getChildByName("CHAIN")) {
+            hasChainMeta = true;
+            restoredFocused = std::clamp(chainNode->getIntAttribute("focused", 0), 0, kMaxChainSlots - 1);
+            libraryOpenState.store(chainNode->getIntAttribute("libraryOpen", 1) != 0, std::memory_order_release);
+            for (auto* slotNode : chainNode->getChildWithTagNameIterator("SLOT")) {
+                const int s = slotNode->getIntAttribute("index", -1);
+                if (s >= 0 && s < kMaxChainSlots) {
+                    restoredUnlatch[static_cast<size_t>(s)] = slotNode->getIntAttribute("unlatch", 0) != 0;
+                }
+            }
+        } else {
+            // Legacy single-effect preset metadata
+            for (auto* effNode : metaNode->getChildWithTagNameIterator("EFFECT")) {
+                legacyUnlatchBySlug[effNode->getStringAttribute("slug").toStdString()] =
+                    effNode->getIntAttribute("unlatch", 0) != 0;
             }
         }
         xml->removeChildElement(metaNode, true);
     }
 
     if (xml->hasTagName(apvts.state.getType())) {
+        isSwappingSlots.store(true, std::memory_order_release);
         apvts.replaceState(juce::ValueTree::fromXml(*xml));
-        const int effIdx = effectParamRaw ? static_cast<int>(std::lround(effectParamRaw->load())) : 0;
+        isSwappingSlots.store(false, std::memory_order_release);
+
         const int osIdx = getOversamplingIndex();
-        activeEffectIndex.store(std::clamp(effIdx, 0, std::max(0, getNumEffects() - 1)), std::memory_order_release);
         activeOsIndex.store(osIdx, std::memory_order_release);
+        focusedSlotIndex.store(restoredFocused, std::memory_order_release);
+
         {
             std::lock_guard<std::mutex> lock(dspMutex);
-            rebuildActiveDspLocked(activeEffectIndex.load(), osIdx);
+            for (int s = 0; s < kMaxChainSlots; ++s) {
+                const auto su = static_cast<size_t>(s);
+                const int rawIdx = slotEffectRaws[su] ? static_cast<int>(std::lround(slotEffectRaws[su]->load())) : emptyChoiceIndex();
+                const int effIdx = (rawIdx >= 0 && rawIdx < getNumEffects()) ? rawIdx : -1;
+                chain[su].effectIndex = effIdx;
+
+                bool unl = false;
+                if (hasChainMeta) {
+                    unl = restoredUnlatch[su];
+                } else if (s == 0 && effIdx >= 0) {
+                    const auto& slug = reg[static_cast<size_t>(effIdx)].slug;
+                    auto it = legacyUnlatchBySlug.find(slug);
+                    unl = (it != legacyUnlatchBySlug.end()) ? it->second : reg[static_cast<size_t>(effIdx)].footswitchDefaultUnlatch;
+                }
+                chain[su].unlatchMode = unl;
+                slotEffectIndices[su].store(effIdx, std::memory_order_release);
+                slotUnlatchFlags[su].store(unl, std::memory_order_release);
+                slotParamsDirty[su].store(true, std::memory_order_release);
+            }
+            rebuildAllSlotDspsLocked(osIdx);
         }
+
         updateLatencyForOversampling(osIdx);
+        uiStateVersion.fetch_add(1, std::memory_order_release);
     }
 }
 
